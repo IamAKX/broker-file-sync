@@ -35,6 +35,7 @@ popup's left edge via components.frozen_table_columns, same as HMV's grid.
 import calendar as _cal
 import font_scale
 import html
+import logging
 from datetime import date
 
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QProgressBar
@@ -55,6 +56,8 @@ from services import (
 # FORMULA_CODES + synced VAH/POC/Max Pain/... + indicators (issue #113)
 from services.inception_formula_builder_columns import FIELD_CODES as FORMULA_CODES
 from services.strategy_engine import apply_strategies, build_symbol_index, get_row_fmt_colors
+
+logger = logging.getLogger(__name__)
 
 _FROZEN_HEADERS = ["Sector", "Symbol"]
 
@@ -156,6 +159,7 @@ class _SnapshotLoadWorker(QThread):
 
     def run(self):
         try:
+            self._pull_day_if_missing(self._as_of_date)
             rows = inception_compute_service.snapshot(
                 self._as_of_date, progress_cb=lambda done, total: self.progress.emit(done, total),
             )
@@ -172,6 +176,20 @@ class _SnapshotLoadWorker(QThread):
             self.failed.emit(str(exc))
             return
         self.succeeded.emit(rows, day_history)
+
+    @staticmethod
+    def _pull_day_if_missing(as_of_date: date) -> None:
+        """Issue #170: a day marked available (green dot) but missing from
+        the local cache — synced before the server had it complete — is
+        pulled from the server once, instead of showing "No synced data".
+        A failed pull just leaves the existing message."""
+        from services import inception_bars_store, inception_sync_service
+        if inception_bars_store.bars_for_date(as_of_date):
+            return
+        try:
+            inception_sync_service.sync_date(as_of_date)
+        except Exception as exc:   # noqa: BLE001 — offline etc.; the empty-day message still shows
+            logger.warning("View by Date: couldn't pull %s from the server: %s", as_of_date, exc)
 
     @staticmethod
     def _merge_formula_builder_columns_and_day_history(rows: list, as_of_date: date,

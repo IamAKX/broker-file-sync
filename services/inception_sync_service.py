@@ -71,15 +71,32 @@ def full_backfill(progress_cb=None, today: date | None = None) -> int:
     return _sync_range(_BACKFILL_FLOOR, today or date.today(), progress_cb)
 
 
+# Each incremental sync also re-pulls this many days before the last synced
+# date (issue #170): a day the server only had partly loaded when it was
+# first synced (2026-11-25 — no near-month rows) and repaired afterwards
+# would otherwise never reach this cache, since "after the last synced date"
+# had already moved past it. Upserts make the overlap harmless.
+_REFETCH_DAYS = 10
+
+
 def incremental_sync(progress_cb=None, today: date | None = None) -> int:
-    """Every subsequent sync: just what's new since last_synced_date() (the
-    whole history, if nothing's synced yet at all)."""
+    """Every subsequent sync: what's new since last_synced_date(), plus the
+    last _REFETCH_DAYS before it (the whole history, if nothing's synced
+    yet at all)."""
     since = inception_bars_store.last_synced_date()
     today = today or date.today()
-    date_from = (since + timedelta(days=1)) if since else _BACKFILL_FLOOR
+    date_from = (since - timedelta(days=_REFETCH_DAYS)) if since else _BACKFILL_FLOOR
     if date_from > today:
         return 0
     return _sync_range(date_from, today, progress_cb)
+
+
+def sync_date(trade_date: date) -> int:
+    """Pulls one day from the server into the local cache — View by Date
+    uses it when the picked day has no local rows (issue #170), so a day
+    repaired on the server opens without waiting for the next sync."""
+    result = _fetch_chunk_with_retry(trade_date, trade_date)
+    return inception_bars_store.upsert_bars(result.get("rows", []))
 
 
 def _sync_range(date_from: date, date_to: date, progress_cb) -> int:

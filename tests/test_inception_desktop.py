@@ -553,19 +553,49 @@ def test_ensure_lmv_metric_columns_migrates_a_pre_existing_db(bars_db, tmp_path)
 
 # ── services.inception_sync_service ──────────────────────────────────────
 
-def test_incremental_sync_fetches_from_day_after_last_synced(bars_db, monkeypatch):
+def test_incremental_sync_refetches_recent_days_before_last_synced(bars_db, monkeypatch):
+    """#170: also re-pulls the last _REFETCH_DAYS, so a day the server
+    repaired after it was first synced reaches the local cache."""
     from services import inception_sync_service
 
-    bars_db.upsert_bars([_bar("ABB_I", date(2025, 1, 1), 100, 101, 99, 100)])
+    bars_db.upsert_bars([_bar("ABB_I", date(2025, 1, 20), 100, 101, 99, 100)])
 
     captured = {}
     monkeypatch.setattr(inception_api, "get_bars", lambda date_from, date_to, symbols=None: (
         captured.update(date_from=date_from, date_to=date_to) or {"rows": []}
     ))
 
-    inception_sync_service.incremental_sync(today=date(2025, 1, 5))
-    assert captured["date_from"] == date(2025, 1, 2)
-    assert captured["date_to"] == date(2025, 1, 5)
+    inception_sync_service.incremental_sync(today=date(2025, 1, 25))
+    assert captured["date_from"] == date(2025, 1, 20) - timedelta(days=inception_sync_service._REFETCH_DAYS)
+    assert captured["date_to"] == date(2025, 1, 25)
+
+
+def test_incremental_sync_fills_a_day_repaired_on_the_server(bars_db, monkeypatch):
+    """#170 shape: 2026-11-25 was synced while the server had no _I rows for
+    it; a later sync (cache already past that day) must still fill it."""
+    from services import inception_sync_service
+
+    bars_db.upsert_bars([_bar("ABB_I", d, 100, 101, 99, 100)
+                         for d in (date(2026, 11, 24), date(2026, 11, 26), date(2026, 11, 27))])
+    server = {d: _bar("ABB_I", d, 100, 101, 99, 100)
+              for d in (date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 26), date(2026, 11, 27))}
+    monkeypatch.setattr(inception_api, "get_bars", lambda date_from, date_to, symbols=None: {
+        "rows": [dict(r) for d, r in server.items() if date_from <= d <= date_to]})
+
+    inception_sync_service.incremental_sync(today=date(2026, 11, 28))
+    assert bars_db.bars_for_date(date(2026, 11, 25))
+
+
+def test_sync_date_pulls_just_that_day(bars_db, monkeypatch):
+    from services import inception_sync_service
+
+    calls = []
+    monkeypatch.setattr(inception_api, "get_bars", lambda date_from, date_to, symbols=None: (
+        calls.append((date_from, date_to)) or {"rows": [dict(_bar("ABB_I", date_from, 100, 101, 99, 100))]}
+    ))
+    assert inception_sync_service.sync_date(date(2026, 11, 25)) == 1
+    assert calls == [(date(2026, 11, 25), date(2026, 11, 25))]
+    assert bars_db.bars_for_date(date(2026, 11, 25))
 
 
 def test_incremental_sync_on_empty_store_chunks_like_full_backfill(bars_db, monkeypatch):
@@ -585,16 +615,18 @@ def test_incremental_sync_on_empty_store_chunks_like_full_backfill(bars_db, monk
     assert all((to - frm).days <= inception_sync_service._CHUNK_DAYS for frm, to in calls)
 
 
-def test_incremental_sync_noop_when_already_up_to_date(bars_db, monkeypatch):
+def test_incremental_sync_when_up_to_date_only_rechecks_recent_days(bars_db, monkeypatch):
     from services import inception_sync_service
 
     bars_db.upsert_bars([_bar("ABB_I", date(2025, 1, 5), 100, 101, 99, 100)])
 
-    called = []
-    monkeypatch.setattr(inception_api, "get_bars", lambda *a, **k: called.append(1) or {"rows": []})
+    calls = []
+    monkeypatch.setattr(inception_api, "get_bars", lambda date_from, date_to, symbols=None: (
+        calls.append((date_from, date_to)) or {"rows": []}))
 
     total = inception_sync_service.incremental_sync(today=date(2025, 1, 5))
-    assert total == 0 and called == []
+    assert total == 0
+    assert calls == [(date(2025, 1, 5) - timedelta(days=inception_sync_service._REFETCH_DAYS), date(2025, 1, 5))]
 
 
 def test_full_backfill_chunks_into_year_windows_and_upserts_each(bars_db, monkeypatch):
