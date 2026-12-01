@@ -923,3 +923,90 @@ def test_a_new_day_high_after_the_signal_counts():
                       now=day + timedelta(minutes=minutes))
     signal = next(iter(state_store.get_open_signals().values()))
     assert signal["high_after_signal"] == 1097.0 and signal["running_high"] == 1097.0
+
+
+# ── Issue #168: previous session's High/Low at the open ─────────────────────
+
+def _fire(configs, row, strategy=STRATEGY):
+    evaluate_tick([strategy], configs, [row], now=T0)
+    return evaluate_tick([strategy], configs, [row], now=T0 + timedelta(minutes=3))
+
+
+def test_stale_previous_day_high_low_not_recorded_as_day_high_low():
+    """BLUESTARCO 30-11-2026 09:17: the feed still showed yesterday's High/Low
+    (1775.10 / 1710.00 == P.High / P.Low); the signal stored them as today's."""
+    configs = {"strat-1": _make_config(debounce_minutes=2, stop_loss=1600, target=1900)}
+    row = dict(_row(signal=1, price=1718.9, high=1775.1, low=1710.0), **{"P.High": 1775.1, "P.Low": 1710.0})
+    events = _fire(configs, row)
+    assert [e.kind for e in events] == [EVENT_ENTRY]
+    signal = next(iter(state_store.get_open_signals().values()))
+    assert signal["running_high"] == 1718.9
+    assert signal["running_low"] == 1718.9
+
+    # Feed catches up: today's real range shows from now on.
+    fresh = dict(_row(signal=1, price=1750, high=1772.0, low=1718.0), **{"P.High": 1775.1, "P.Low": 1710.0})
+    evaluate_tick([STRATEGY], configs, [fresh], now=T0 + timedelta(hours=1))
+    signal = next(iter(state_store.get_open_signals().values()))
+    assert signal["running_high"] == 1772.0
+    assert signal["running_low"] == 1718.0
+    assert signal["high_after_signal"] == 1772.0
+
+
+def test_high_low_kept_when_feed_is_current():
+    configs = {"strat-1": _make_config(debounce_minutes=2)}
+    row = dict(_row(signal=1, price=100, high=104, low=97), **{"P.High": 110, "P.Low": 90})
+    _fire(configs, row)
+    signal = next(iter(state_store.get_open_signals().values()))
+    assert (signal["running_high"], signal["running_low"]) == (104, 97)
+
+
+def test_high_low_ignored_when_price_outside_them():
+    configs = {"strat-1": _make_config(debounce_minutes=2)}
+    _fire(configs, _row(signal=1, price=100, high=99, low=95))   # stale range, live price above it
+    signal = next(iter(state_store.get_open_signals().values()))
+    assert (signal["running_high"], signal["running_low"]) == (100, 100)
+
+
+# ── Issue #169: cloned strategies sharing column names ──────────────────────
+
+def test_trigger_reads_its_own_strategys_column_not_a_same_named_one():
+    """Fuku Alpha Matrix Tier 2 Buy's trigger [SIGNAL_TIER] read the LAST
+    active strategy's SIGNAL_TIER (Tier 3 — blank off its row filter), so no
+    alert fired until the active set changed."""
+    from services.strategy_engine import apply_strategies, strategy_own_column_values
+
+    tier = [{"type": "num", "value": '"BUY"'}]
+    buy = {"id": "buy", "name": "Tier Buy", "active": True,
+           "columns": [{"name": "SIGNAL_TIER", "formula": tier}],
+           "row_filter": [_col("SIGNAL_TIER"), {"type": "op", "value": "=="}, {"type": "num", "value": '"BUY"'}]}
+    watch = {"id": "watch", "name": "Tier Watch", "active": True,
+             "columns": [{"name": "SIGNAL_TIER", "formula": tier}],
+             "row_filter": [_col("SIGNAL_TIER"), {"type": "op", "value": "=="}, {"type": "num", "value": '"WATCH"'}]}
+    base = {"id": "base", "name": "Base", "active": True, "columns": [], "row_filter": []}
+    active = [base, buy, watch]
+    headers = ["Scrip Name", "Current", "High", "Low"]
+    disp_headers, disp_data = apply_strategies(active, headers, [["INFY", 100, 100, 100]], {},
+                                               include_streak_columns=True)
+    all_dicts = [dict(zip(disp_headers, r)) for r in disp_data]
+    assert all_dicts[0]["SIGNAL_TIER"] is None        # the merged row only has Tier Watch's (blank) copy
+
+    cfg = new_notification_config()
+    cfg.update(enabled=True, debounce_minutes=2,
+               trigger_condition=[_col("SIGNAL_TIER"), {"type": "op", "value": "=="}, {"type": "num", "value": '"BUY"'}])
+    configs = {"buy": cfg}
+    own = strategy_own_column_values(active, disp_headers, disp_data, len(headers), only_ids={"buy"})
+
+    assert evaluate_tick(active, configs, all_dicts, now=T0, own_values=own) == []
+    events = evaluate_tick(active, configs, all_dicts, now=T0 + timedelta(minutes=3), own_values=own)
+    assert [(e.kind, e.symbol, e.strategy_id) for e in events] == [(EVENT_ENTRY, "INFY", "buy")]
+
+
+def test_strategy_own_column_values_skips_streak_columns_and_bails_on_mismatch():
+    from services.strategy_engine import strategy_own_column_values
+    a = {"id": "a", "name": "A", "columns": [{"name": "X", "formula": []}], "row_filter": [_col("X")]}
+    b = {"id": "b", "name": "B", "columns": [{"name": "X", "formula": []}, {"name": "Y", "formula": []}]}
+    headers = ["Scrip Name", "X", "A — Days True", "A — Since", "X", "Y"]
+    rows = [["INFY", 1, 3, "2026-01-01", 2, 5]]
+    own = strategy_own_column_values([a, b], headers, rows, 1)
+    assert own == {"a": [{"X": 1}], "b": [{"X": 2, "Y": 5}]}
+    assert strategy_own_column_values([b, a], headers, rows, 1) == {}

@@ -1096,6 +1096,40 @@ def streak_column_names(strategy: dict) -> list:
     name = strategy.get("name", "Strategy")
     return [f"{name} — Days True", f"{name} — Since"]
 
+def strategy_own_column_values(active: list, headers: list, rows: list,
+                               base_col_count: int, only_ids=None) -> dict:
+    """{strategy_id: [{column name: value} per row]} — each active
+    strategy's OWN column values, read by position from apply_strategies'
+    output (*headers*/*rows*; strategy columns start at *base_col_count*,
+    in *active*'s order, each strategy followed by its streak columns when
+    present).
+
+    Needed wherever a strategy's formula reads its own columns by name off
+    a merged row dict (issue #169): cloned strategies share column names
+    (every "Fuku Alpha Matrix Tier ..." strategy has a SIGNAL_TIER), so
+    ``dict(zip(headers, row))`` keeps only the LAST active strategy's copy —
+    None on every row that fails that strategy's row filter — and another
+    strategy's trigger condition silently read that instead of its own.
+    A strategy whose columns aren't where expected (headers changed under
+    us) is left out; callers fall back to the merged row for it. *only_ids*
+    limits the output to those strategies (the layout walk still covers
+    every active one)."""
+    out: dict = {}
+    pos = base_col_count
+    for strat in active:
+        names = [c["name"] for c in strat.get("columns", [])]
+        if headers[pos:pos + len(names)] != names:
+            return out
+        idx = list(range(pos, pos + len(names)))
+        pos += len(names)
+        streak = streak_column_names(strat)
+        if streak and headers[pos:pos + len(streak)] == streak:
+            pos += len(streak)
+        if strat.get("id") and (only_ids is None or strat["id"] in only_ids):
+            out[strat["id"]] = [{n: row[i] for n, i in zip(names, idx) if i < len(row)} for row in rows]
+    return out
+
+
 # See the module docstring's own "Row-filter streak" section.
 
 STREAK_LOOKBACK_DAYS = 60

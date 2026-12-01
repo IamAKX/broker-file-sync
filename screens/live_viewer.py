@@ -2014,7 +2014,9 @@ class LiveViewerWindow(QWidget):
         return str(val)
 
     def _run_strategy_alert_checks(self, active_strategies: list, all_dicts: list,
-                                    sym_index: dict, agg_cache: dict) -> None:
+                                    sym_index: dict, agg_cache: dict,
+                                    disp_headers: list | None = None, disp_data: list | None = None,
+                                    base_col_count: int | None = None) -> None:
         """Evaluates every strategy with an enabled notification config
         against this render pass's rows (services.strategy_alerts.engine),
         reusing the same all_dicts/sym_index/agg_cache just built for
@@ -2078,9 +2080,18 @@ class LiveViewerWindow(QWidget):
         if alert_schedule.should_run_now():
             configs = alerts_config_store.peek_configs()
             if configs:
+                # Issue #169: each strategy's trigger reads its OWN columns —
+                # cloned strategies share column names (SIGNAL_TIER), and
+                # all_dicts keeps only the last one's (blank off its row filter).
+                own_values = None
+                if disp_headers is not None and disp_data is not None and base_col_count is not None:
+                    from services.strategy_engine import strategy_own_column_values
+                    enabled = {sid for sid, c in configs.items() if c.get("enabled")}
+                    own_values = strategy_own_column_values(
+                        active_strategies, disp_headers, disp_data, base_col_count, only_ids=enabled)
                 events.extend(
                     evaluate_tick(active_strategies, configs, all_dicts, sym_index,
-                                 agg_cache, day_history=self._day_history)
+                                 agg_cache, day_history=self._day_history, own_values=own_values)
                 )
 
         if not events:
@@ -2226,7 +2237,8 @@ class LiveViewerWindow(QWidget):
         # built once per render pass instead of once per row.
         sym_index = build_symbol_index(all_dicts)
 
-        self._run_strategy_alert_checks(active_strategies, all_dicts, sym_index, agg_cache)
+        self._run_strategy_alert_checks(active_strategies, all_dicts, sym_index, agg_cache,
+                                        disp_headers, disp_data, base_col_count)
 
         # ── Fast path ───────────────────────────────────────────────────────
         # When only cell values changed (same headers, same row count, same

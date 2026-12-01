@@ -47,6 +47,32 @@ _HIGH_COLUMN = "High"
 _LOW_COLUMN = "Low"
 
 
+_PREV_HIGH_COLUMN = "P.High"
+_PREV_LOW_COLUMN = "P.Low"
+
+
+def _day_high_low(row: dict) -> tuple:
+    """(High, Low) of the row — or (None, None) while the feed still shows
+    the PREVIOUS session's range (issue #168: right after 09:15 the broker
+    feed's High/Low can lag a tick or two, so a 09:17 signal recorded
+    yesterday's high as "high of the day"; once stored, max() kept it and
+    hid every real high below it for the rest of the day). Stale when High
+    and Low both equal P.High/P.Low, or when the live price sits outside
+    them."""
+    high = _to_float(row.get(_HIGH_COLUMN))
+    low = _to_float(row.get(_LOW_COLUMN))
+    if high is None or low is None:
+        return high, low
+    prev_high = _to_float(row.get(_PREV_HIGH_COLUMN))
+    prev_low = _to_float(row.get(_PREV_LOW_COLUMN))
+    if prev_high is not None and prev_low is not None and high == prev_high and low == prev_low:
+        return None, None
+    price = _to_float(row.get(_PRICE_COLUMN))
+    if price is not None and (price > high or price < low):
+        return None, None
+    return high, low
+
+
 def _to_float(value) -> float | None:
     try:
         if value is None or value == "":
@@ -76,8 +102,14 @@ def evaluate_tick(
     agg_cache: dict | None = None,
     now: datetime | None = None,
     day_history: dict | None = None,
+    own_values: dict | None = None,
 ) -> list[AlertEvent]:
     """Evaluate every enabled notification config against this tick's rows.
+    ``own_values`` (services.strategy_engine.strategy_own_column_values) —
+    {strategy_id: per-row {column: value}}, parallel to ``all_dicts`` —
+    overlays each strategy's OWN column values on the row before its trigger/
+    metrics are evaluated, so a column name shared by several strategies
+    resolves to this strategy's value, not whichever came last (#169).
     ``strategies`` is the full active-strategy list (same shape as passed to
     strategy_engine.apply_strategies) — used to skip configs whose strategy
     is no longer active. ``configs`` is
@@ -102,7 +134,8 @@ def evaluate_tick(
             continue
         events.extend(
             _evaluate_strategy(strategy, config, all_dicts, sym_index, agg_cache,
-                               now, day_history)
+                               now, day_history,
+                               own_rows=(own_values or {}).get(strategy_id))
         )
     return events
 
@@ -110,6 +143,7 @@ def evaluate_tick(
 def _evaluate_strategy(
     strategy: dict, config: dict, all_dicts: list, sym_index: dict | None,
     agg_cache: dict, now: datetime, day_history: dict | None = None,
+    own_rows: list | None = None,
 ) -> list[AlertEvent]:
     events: list[AlertEvent] = []
     condition_tokens = config.get("trigger_condition", [])
@@ -122,7 +156,11 @@ def _evaluate_strategy(
     debounce_minutes = config.get("debounce_minutes", 2)
     open_signals = state_store.get_open_signals()
 
-    for row in all_dicts:
+    if own_rows is not None and len(own_rows) != len(all_dicts):
+        own_rows = None
+    for i, row in enumerate(all_dicts):
+        if own_rows is not None:
+            row = {**row, **own_rows[i]}
         symbol = row.get(SYMBOL_COLUMN)
         if not symbol:
             continue
@@ -215,8 +253,13 @@ def _fire_entry(
         ratio = (numerator / denominator) if (numerator is not None and denominator) else None
         risk_reward = {"numerator": numerator, "denominator": denominator, "ratio": ratio}
 
-    high = _to_float(row.get(_HIGH_COLUMN))
-    low = _to_float(row.get(_LOW_COLUMN))
+    high, low = _day_high_low(row)
+    # Until the feed shows today's range, the day's High/Low so far is the
+    # entry price itself (#168).
+    if high is None:
+        high = entry_price
+    if low is None:
+        low = entry_price
 
     signal = {
         # A stable id, assigned exactly once here (entry is the first
@@ -404,8 +447,7 @@ def _update_open_signal(
 ) -> list[AlertEvent]:
     events: list[AlertEvent] = []
     price = _to_float(row.get(_PRICE_COLUMN))
-    high = _to_float(row.get(_HIGH_COLUMN))
-    low = _to_float(row.get(_LOW_COLUMN))
+    high, low = _day_high_low(row)
     new_high, new_low = _new_extremes(signal, high, low)
     _update_after_signal_extremes(signal, price, new_high, new_low)
     if price is not None:
