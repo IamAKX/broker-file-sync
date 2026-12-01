@@ -795,8 +795,6 @@ def strategy_column_specs(strategies: list, variable_store=None) -> list:
             for _, agg_key, col_name, window in compiled.day_specs:
                 if col_name not in cols or col_name in RAW_FIELDS:
                     continue
-                if isinstance(window, tuple) and window and window[0] in _VALUE_BEFORE_CHANGE_TAGS:
-                    continue
                 key = (agg_key, col_name, window)
                 if key not in seen:
                     seen.add(key)
@@ -844,6 +842,10 @@ def _fb_value(symbol_key: str, bars: list, i: int, code: str):
 
 
 _GROUP_HISTORY_BARS = 300    # past bars a strategy column's Group A/B references are computed for
+
+
+def _is_num(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 _settings_cache: list = []   # [(monotonic_time, settings)] — inception_settings.load() is a server call
 
 
@@ -954,10 +956,45 @@ def resolve_strategy_columns(specs: list, symbol: str, bars: list, variable_stor
             memo[key] = val
             return val
 
+        def before_change(col_name, window, i):
+            """VALUE_BEFORE_CHANGE / _N of a strategy column, as of bars[i]
+            (issue #167) — the column recomputed on earlier bars, same
+            rules as services.inception_value_before_change uses for
+            Formula Builder / Group A/B fields."""
+            from services import inception_value_before_change as vbc
+            current = value_at(col_name, i)
+            if not _is_num(current):
+                return None
+            tag = window[0]
+            if tag == VALUE_BEFORE_CHANGE_TAG:
+                months_back = window[1]
+                bar_dates = [b["trade_date"] for b in bars[: i + 1]]
+                month_first = vbc._month_first(bar_dates[-1])
+                for m in range(1, months_back + 1):
+                    target = vbc._latest_on_or_before(
+                        bar_dates, vbc._month_end(vbc._months_before(month_first, m)))
+                    if target is None:
+                        return None
+                    value = value_at(col_name, bar_dates.index(target))
+                    if _is_num(value) and value != current:
+                        return value
+                return None
+            wanted_n = window[1] if tag == VALUE_BEFORE_CHANGE_N_TAG else 1
+            ref, found = current, 0
+            oldest = max(0, i - vbc.VALUE_BEFORE_CHANGE_DAILY_MAX_DAYS)
+            for j in range(i - 1, oldest - 1, -1):
+                value = value_at(col_name, j)
+                if _is_num(value) and value != ref:
+                    found += 1
+                    ref = value
+                    if found == wanted_n:
+                        return value
+            return None
+
         def agg_value(agg_key, col_name, window, i):
             if isinstance(window, tuple):
                 if window and window[0] in _VALUE_BEFORE_CHANGE_TAGS:
-                    return None
+                    return before_change(col_name, window, i)
                 j = date_index.get(window[0])
                 return value_at(col_name, j) if j is not None else None
             if window <= 0 or i + 1 < window:

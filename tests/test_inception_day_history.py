@@ -788,3 +788,64 @@ def test_strategy_column_history_reads_group_a_b_fields_per_day(monkeypatch):
     out = idh.resolve_strategy_columns(specs, "TEST", bars)
     diffs = [1040 - 1010, 1090 - 1040, 1160 - 1090, 1250 - 1160]
     assert out[("OI DIFF", 4)]["TEST"]["Std Dev"] == pytest.approx(statistics.stdev(diffs))
+
+
+# ── Issue #167: VALUE_BEFORE_CHANGE(_N) of a strategy column ────────────────
+
+def _swing_high_strategy():
+    """PSH (the strategy's own column) and PSH BEFORE =
+    VALUE_BEFORE_CHANGE_N([PSH], 1) — the shape from #167."""
+    return {"id": "sh", "name": "SwingHigh", "active": True, "row_filter": [], "columns": [
+        {"name": "PSH", "formula": [_col("CLOSE"), _op("+"), _num("1")]},
+        {"name": "PSH BEFORE", "formula": [
+            {"type": "func", "value": "VALUE_BEFORE_CHANGE_N(", "col_arg": "PSH", "days_arg": 1}]},
+        {"name": "PSH 2 BEFORE", "formula": [
+            {"type": "func", "value": "VALUE_BEFORE_CHANGE_N(", "col_arg": "PSH", "days_arg": 2}]},
+        {"name": "PSH PREV", "formula": [
+            {"type": "func", "value": "VALUE_BEFORE_CHANGE(", "col_arg": "PSH"}]},
+    ]}
+
+
+def _apply_swing_high(closes):
+    from services.strategy_engine import apply_strategies
+    strat = _swing_high_strategy()
+    bars = _bars(closes)
+    specs = idh.strategy_column_specs([strat])
+    dh = idh.resolve_strategy_columns(specs, "ABC", bars)
+    last = bars[-1]
+    headers = ["Symbol", "HIGH", "CLOSE"]
+    out_headers, out_rows = apply_strategies(
+        [strat], headers, [["ABC", last["high"], last["close"]]], day_history=dh,
+        include_streak_columns=False, symbol_col="Symbol")
+    return dict(zip(out_headers, out_rows[0]))
+
+
+def test_value_before_change_n_of_a_strategy_column():
+    # closes 10,20,15,15 -> PSH 11,21,16,16
+    row = _apply_swing_high([10, 20, 15, 15])
+    assert row["PSH"] == 16
+    assert row["PSH BEFORE"] == 21        # last value PSH had before it became 16
+    assert row["PSH 2 BEFORE"] == 11      # the change before that
+    assert row["PSH PREV"] == 21          # VALUE_BEFORE_CHANGE (daily form)
+
+
+def test_value_before_change_of_a_strategy_column_blank_when_it_never_changed():
+    row = _apply_swing_high([10, 10, 10, 10, 10])
+    assert row["PSH"] == 11
+    assert row["PSH BEFORE"] is None
+    assert row["PSH PREV"] is None
+
+
+def test_strategy_column_specs_include_value_before_change_of_own_column():
+    (_strat, specs), = idh.strategy_column_specs([_swing_high_strategy()])
+    windows = {w for (_agg, col, w) in specs if col == "PSH"}
+    assert any(isinstance(w, tuple) and w[0] == "nth_before_change" for w in windows)
+
+
+def test_field_vbc_resolvers_skip_the_strategys_own_columns():
+    """VALUE_BEFORE_CHANGE of an own column isn't a Formula Builder / Group A/B
+    field — the field resolvers must not spend a full-universe pass on it."""
+    from services import inception_value_before_change as vbc
+    strat = _swing_high_strategy()
+    assert vbc.specs_for_strategies([strat]) == []
+    assert vbc.n_specs_for_strategies([strat]) == []

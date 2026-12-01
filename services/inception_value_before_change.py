@@ -88,6 +88,17 @@ VALUE_BEFORE_CHANGE_DAILY_MAX_DAYS = 252
 _DAILY_LOOKBACK_CALENDAR_DAYS = 400
 
 
+def _own_column_names(strategy: dict) -> set:
+    """Names of *strategy*'s own columns (other than Formula Builder codes).
+    VALUE_BEFORE_CHANGE(_N) of one of these is resolved per symbol by
+    services.inception_day_history.resolve_strategy_columns (issue #167),
+    not by the field resolvers here — they only know fields that exist on
+    every row before strategies run, so they would only cost an extra
+    full-universe range_rows pass and resolve nothing."""
+    return {c.get("name") for c in strategy.get("columns", [])
+            if c.get("name") and c.get("name") not in FORMULA_CODES}
+
+
 def specs_for_strategies(strategies: list) -> list:
     """[(col_name, months_back), ...], deduped — every VALUE_BEFORE_CHANGE
     reference across *strategies*' own columns' formulas. months_back is
@@ -102,11 +113,14 @@ def specs_for_strategies(strategies: list) -> list:
     seen: set = set()
     out = []
     for strat in strategies:
+        own = _own_column_names(strat)
         for col in strat.get("columns", []):
             compiled = get_compiled(col.get("formula", []))
             if compiled is None:
                 continue
             for _, _agg_key, col_name, window in compiled.day_specs:
+                if col_name in own:
+                    continue
                 if isinstance(window, tuple) and len(window) == 2 and window[0] == VALUE_BEFORE_CHANGE_TAG:
                     key = (col_name, window[1])
                 elif isinstance(window, tuple) and len(window) == 1 and window[0] == VALUE_BEFORE_CHANGE_DAILY_TAG:
@@ -142,11 +156,14 @@ def n_specs_for_strategies(strategies: list) -> list:
     seen: set = set()
     out = []
     for strat in strategies:
+        own = _own_column_names(strat)
         for col in strat.get("columns", []):
             compiled = get_compiled(col.get("formula", []))
             if compiled is None:
                 continue
             for _, _agg_key, col_name, window in compiled.day_specs:
+                if col_name in own:
+                    continue
                 if isinstance(window, tuple) and len(window) == 2 and window[0] == VALUE_BEFORE_CHANGE_N_TAG:
                     key = (col_name, window[1])
                     if key not in seen:
