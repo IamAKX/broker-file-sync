@@ -151,6 +151,12 @@ def _inject_opening_range_columns(headers: list, data: list, or_map: dict,
     return new_headers, new_data
 
 
+# _cell_style_key's marker for an unformatted strategy-column cell, and
+# "no style recorded yet" in LiveViewerWindow._cell_style_keys.
+_STRAT_CELL_STYLE = object()
+_NO_STYLE = object()
+
+
 class _LiveDataWorker(QObject):
     """
     Runs the read+merge, and the strategy-formula computation on top of it,
@@ -1259,6 +1265,8 @@ class LiveViewerWindow(QWidget):
         self._sized_cols         = set()   # columns already auto-sized once
         self._prev_disp: list[list] = []   # last displayed values (for diffing)
         self._highlights: dict   = {}      # (r, c) → expiry tick count
+        # (r, c) → the _cell_style_key each table item was last painted with.
+        self._cell_style_keys: dict = {}
         self._idle_count         = 0       # consecutive no-change ticks
         self._worker             = None
         self._worker_thread      = None
@@ -2295,6 +2303,9 @@ class LiveViewerWindow(QWidget):
 
             bold_font   = font_scale.font(font_scale.SMALL, True)
             scrip_col   = disp_headers.index("Scrip Name") if "Scrip Name" in disp_headers else -1
+            # Every item is new — record what each one was painted with so
+            # the next live tick's in-place pass can skip unchanged cells.
+            style_keys = self._cell_style_keys = {}
             for r, row in enumerate(disp_data):
                 row_dict = all_dicts[r]
                 row_colors = get_row_fmt_colors(
@@ -2305,7 +2316,7 @@ class LiveViewerWindow(QWidget):
                     item.setTextAlignment(_CELL_ALIGNMENT)
                     if c == scrip_col:
                         item.setFont(bold_font)
-                    self._apply_cell_style(
+                    style_keys[(r, c)] = self._apply_cell_style(
                         item, c, disp_headers, row_colors, strat_col_defs,
                         base_col_count, norm_bg_brush, norm_txt_brush, strat_hdr,
                     )
@@ -2770,19 +2781,31 @@ class LiveViewerWindow(QWidget):
         cell — this runs once per cell on EVERY render, including the fast
         in-place path every live tick takes, so the allocation adds up
         across a wide sheet."""
+        key = self._cell_style_key(c, disp_headers, row_colors, strat_col_defs, base_col_count)
         item.setForeground(norm_txt_brush)
         item.setBackground(norm_bg_brush)
+        if key is _STRAT_CELL_STYLE:
+            item.setBackground(QBrush(QColor(strat_hdr)))
+        elif key:
+            item.setBackground(QBrush(QColor(key)))
+            qc = QColor(key)
+            lum = 0.299 * qc.red() + 0.587 * qc.green() + 0.114 * qc.blue()
+            item.setForeground(QBrush(QColor("#000000" if lum > 128 else "#ffffff")))
+        return key
+
+    @staticmethod
+    def _cell_style_key(c, disp_headers, row_colors, strat_col_defs, base_col_count):
+        """What _apply_cell_style paints a cell with: its conditional-format
+        colour, _STRAT_CELL_STYLE for an unformatted strategy column, or None
+        for the plain theme colours. Equal keys mean identical brushes —
+        _update_cells_in_place uses this to skip unchanged cells."""
         header = disp_headers[c] if c < len(disp_headers) else None
         cell_color = row_colors.get(header) if header is not None else None
         if cell_color:
-            item.setBackground(QBrush(QColor(cell_color)))
-            qc = QColor(cell_color)
-            lum = 0.299 * qc.red() + 0.587 * qc.green() + 0.114 * qc.blue()
-            item.setForeground(QBrush(QColor("#000000" if lum > 128 else "#ffffff")))
-        else:
-            strat_idx = c - base_col_count
-            if 0 <= strat_idx < len(strat_col_defs):
-                item.setBackground(QBrush(QColor(strat_hdr)))
+            return cell_color
+        if 0 <= c - base_col_count < len(strat_col_defs):
+            return _STRAT_CELL_STYLE
+        return None
 
     def _update_cells_in_place(self, disp_data, disp_headers, all_dicts,
                                strat_col_defs, base_col_count,
@@ -2799,34 +2822,45 @@ class LiveViewerWindow(QWidget):
         import time as _time
         now = _time.monotonic()
         changed = 0
+        style_keys = self._cell_style_keys
         for r, row in enumerate(disp_data):
             row_dict = all_dicts[r]
             row_colors = get_row_fmt_colors(
                 strat_col_defs, row, base_col_count, row_dict, all_dicts,
                 agg_cache, sym_index, self._day_history)
             for c, val in enumerate(row):
+                key = (r, c)
                 item = self._table.item(r, c)
                 if item is None:
                     item = QTableWidgetItem()
                     item.setTextAlignment(_CELL_ALIGNMENT)
                     self._table.setItem(r, c, item)
                     old_text = None
+                    style_keys.pop(key, None)
                 else:
                     old_text = item.text()
                 new_text = self._fmt_cell(val)
-                item.setText(new_text)
+                if new_text != old_text:
+                    item.setText(new_text)
 
                 # Recompute the steady-state ("base") style every tick so the
-                # restored colour reflects current strategy formatting.
-                self._apply_cell_style(
-                    item, c, disp_headers, row_colors, strat_col_defs,
-                    base_col_count, norm_bg_brush, norm_txt_brush, strat_hdr,
-                )
+                # restored colour reflects current strategy formatting — but
+                # only touch the item when that style changed (issue #132:
+                # restyling every cell of a 223 x 326 grid cost ~1.2s of GUI
+                # thread per tick). A flashing cell is always restyled so the
+                # stash below captures its base brushes, not the amber ones.
+                style = self._cell_style_key(c, disp_headers, row_colors,
+                                             strat_col_defs, base_col_count)
+                if style_keys.get(key, _NO_STYLE) != style or key in self._highlights:
+                    self._apply_cell_style(
+                        item, c, disp_headers, row_colors, strat_col_defs,
+                        base_col_count, norm_bg_brush, norm_txt_brush, strat_hdr,
+                    )
+                    style_keys[key] = style
 
                 if not highlight:
                     continue
 
-                key = (r, c)
                 cell_changed = old_text is not None and new_text != old_text
                 if cell_changed:
                     changed += 1

@@ -1134,13 +1134,18 @@ def strategy_own_column_values(active: list, headers: list, rows: list,
 
 STREAK_LOOKBACK_DAYS = 60
 
+# Prefix of every row-filter streak request's synthetic column name — see
+# _streak_col_name; services.formula_stats_engine.compute_day_history
+# routes these to its early-stopping streak path.
+STREAK_REQUEST_PREFIX = "__row_filter_streak__:"
+
 
 def _streak_col_name(strategy_id: str) -> str:
     """Synthetic day_history "column name" for a strategy's row-filter
     streak request — never a real column, never shown to the user, just a
     unique dict key routing through the same collect_day_requests/
     compute_day_history pipeline every other historic function here uses."""
-    return f"__row_filter_streak__:{strategy_id}"
+    return f"{STREAK_REQUEST_PREFIX}{strategy_id}"
 
 
 def _expand_col_refs(tokens: list, cols_by_name: dict, _seen: frozenset = frozenset()) -> list:

@@ -31,24 +31,35 @@ unit-testable. fetch_range_response() is what lets a single fixed date
 days, filter client-side) instead of needing a dedicated date-lookup API.
 """
 from datetime import date
+import math
 import statistics
 
-from services.strategy_engine import SYMBOL_COLUMN, build_symbol_index, evaluate_compiled, get_compiled
+from services.strategy_engine import (
+    STREAK_REQUEST_PREFIX, SYMBOL_COLUMN, build_symbol_index, evaluate_compiled, get_compiled,
+)
 
 
 def _average(values: list) -> float:
     return sum(values) / len(values)
 
 
-def _std_dev(values: list):
-    # A single data point has no spread to measure — statistics.stdev raises
-    # StatisticsError below n=2, so this returns None (rendered as "-") rather
-    # than propagating that as an unhandled error.
-    return statistics.stdev(values) if len(values) >= 2 else None
-
-
 def _variance(values: list):
-    return statistics.variance(values) if len(values) >= 2 else None
+    """Sample variance (n-1), like statistics.variance, in plain float
+    arithmetic. statistics.variance works in exact Fractions: on a live
+    N-Day refresh (one Std Dev/Variance per stock per column per window)
+    that was ~20% of the whole compute (issue #132). A single data point
+    has no spread to measure, so below n=2 this returns None (rendered as
+    "-")."""
+    n = len(values)
+    if n < 2:
+        return None
+    mean = math.fsum(values) / n
+    return math.fsum((v - mean) ** 2 for v in values) / (n - 1)
+
+
+def _std_dev(values: list):
+    var = _variance(values)
+    return math.sqrt(var) if var is not None else None
 
 
 def _range_span(values: list) -> float:
@@ -488,6 +499,15 @@ def compute_day_history(requests: list, range_fetcher) -> dict:
     out: dict = {}
     for window, entries in by_window.items():
         range_response = range_by_window[window]
+        streaks = [(c, f) for c, f in entries if c.startswith(STREAK_REQUEST_PREFIX)]
+        entries = [(c, f) for c, f in entries if not c.startswith(STREAK_REQUEST_PREFIX)]
+        if streaks:
+            out.update({
+                (col_name, window): daily_by_symbol
+                for col_name, daily_by_symbol in _compute_streak_dailies(streaks, range_response).items()
+            })
+        if not entries:
+            continue
         columns = [{"name": col_name, "formula": formula} for col_name, formula in entries]
         computed = compute_stats(columns, range_response)
         if extra_by_window.get(window):
@@ -497,4 +517,86 @@ def compute_day_history(requests: list, range_fetcher) -> dict:
                 symbol: entry["columns"].get(col_name, {})
                 for symbol, entry in computed.items()
             }
+    return out
+
+
+def _compute_streak_dailies(entries: list, range_response: dict) -> dict:
+    """{col_name: {symbol: {"daily": [(trade_date, value), ...]}}} for row-
+    filter streak requests (see services.strategy_engine.compute_streak).
+
+    compute_streak only counts the run of truthy days that ends on the most
+    recent day, so each stock is evaluated newest day first and stops at its
+    first falsy day: "daily" holds that day plus the run after it, oldest
+    first, which gives compute_streak the same Days True / Since / "≥N" as
+    the full window. A stock true on every window day still gets every day.
+    This replaces evaluating every row filter on every day for every stock
+    (compute_stats), which was nearly all of an N-Day refresh's time once a
+    few dozen row-filtered strategies were active: most stocks fail most
+    filters, so they now cost one evaluation instead of 60-90 (issue #132).
+
+    Each day is evaluated exactly as compute_stats would on the same
+    *range_response*: that day's rows for "[Col of X]" and _ALL aggregates,
+    and the stock's own history up to that day (within *range_response*)
+    for look-back functions. Only days in the window proper
+    (range_response["_window_dates"] when padded for an inner look-back)
+    are evaluated; earlier days only feed those look-backs.
+    """
+    days = range_response.get("days", [])
+    window_dates = range_response.get("_window_dates")
+    keep = set(window_dates) if window_dates is not None else None
+
+    # Per day, built only when some stock first needs that day.
+    day_ctx: dict = {}
+
+    def _ctx(i):
+        ctx = day_ctx.get(i)
+        if ctx is None:
+            all_dicts = []
+            for stock in days[i].get("stocks", []):
+                row_dict = dict(stock.get("metrics", {}))
+                row_dict[SYMBOL_COLUMN] = stock.get("symbol")
+                all_dicts.append(row_dict)
+            ctx = (all_dicts, build_symbol_index(all_dicts), {})
+            day_ctx[i] = ctx
+        return ctx
+
+    # symbol -> [(trade_date, day_index, position in that day's stocks)], oldest first
+    by_symbol: dict = {}
+    for i, day in enumerate(days):
+        for pos, stock in enumerate(day.get("stocks", [])):
+            symbol = stock.get("symbol")
+            if symbol:
+                by_symbol.setdefault(symbol, []).append((day["trade_date"], i, pos))
+
+    out: dict = {}
+    for col_name, formula in entries:
+        compiled = get_compiled(formula)
+        int_specs = _needed_int_day_specs({col_name: compiled})
+        date_specs = _needed_date_specs({col_name: compiled})
+        needs_hist = bool(int_specs or date_specs)
+        result: dict = {}
+        for symbol, appearances in by_symbol.items():
+            daily = []
+            full_hist = None
+            for k in range(len(appearances) - 1, -1, -1):
+                trade_date, i, pos = appearances[k]
+                if keep is not None and trade_date not in keep:
+                    break
+                all_dicts, sym_index, agg_cache = _ctx(i)
+                row_dict = all_dicts[pos]
+                this_day_history = None
+                if needs_hist:
+                    if full_hist is None:
+                        full_hist = [(d, _ctx(j)[0][p]) for d, j, p in appearances]
+                    this_day_history = _self_contained_day_history(
+                        full_hist[:k + 1], int_specs, date_specs, symbol)
+                value = evaluate_compiled(compiled, row_dict, all_dicts,
+                                          agg_cache=agg_cache, sym_index=sym_index,
+                                          day_history=this_day_history)
+                daily.append((trade_date, value))
+                if not value:
+                    break
+            daily.reverse()
+            result[symbol] = {"daily": daily}
+        out[col_name] = result
     return out
