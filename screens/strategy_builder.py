@@ -2214,6 +2214,31 @@ class StrategyEditor(QWidget):
             )
         return all_headers, extra_values
 
+    def _rows_with_own_columns(self, exclude_idx: int | None = None) -> list:
+        """The loaded LMV rows, each also carrying this strategy's own column
+        values for that stock — what a formula editor compile-tests
+        "[Col of Symbol]" against, so [IS_ACTIVE_MOVE of TECHM] reads TECHM's
+        computed IS_ACTIVE_MOVE instead of failing with "one of the cells it
+        uses is empty" (issue #131: the other rows only ever had the raw
+        sheet columns). ``exclude_idx`` as in _combined_headers_and_values.
+        Falls back to the plain rows if anything goes wrong — the editor
+        must still open."""
+        rows = self._all_lmv_data or []
+        cols = [c for i, c in enumerate(self._strategy.get("columns", [])) if i != exclude_idx]
+        if not rows or not cols:
+            return rows
+        from services.strategy_engine import apply_strategies
+        try:
+            keys = list(dict.fromkeys(k for rd in rows for k in rd))
+            editing = {"id": "__strategy_builder_editing__", "name": "", "active": True,
+                       "row_filter": [], "columns": cols}
+            headers, data = apply_strategies(
+                [editing], keys, [[rd.get(k) for k in keys] for rd in rows],
+                day_history=self._day_history, include_streak_columns=False)
+        except Exception:
+            return rows
+        return [dict(zip(headers, row)) for row in data]
+
     def _build(self):
         t    = self._theme
         txts = _t(t, "text_secondary")
@@ -2430,7 +2455,7 @@ class StrategyEditor(QWidget):
         headers, extra_values = self._combined_headers_and_values()
         dlg = ColumnEditorDialog(col, headers, self._theme,
                                  lmv_first_row=self._lmv_first_row,
-                                 all_lmv_data=self._all_lmv_data,
+                                 all_lmv_data=self._rows_with_own_columns(),
                                  extra_row_values=extra_values,
                                  day_history=self._day_history, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -2476,7 +2501,7 @@ class StrategyEditor(QWidget):
         headers, extra_values = self._combined_headers_and_values(exclude_idx=idx)
         dlg = ColumnEditorDialog(col, headers, self._theme,
                                  lmv_first_row=self._lmv_first_row,
-                                 all_lmv_data=self._all_lmv_data,
+                                 all_lmv_data=self._rows_with_own_columns(exclude_idx=idx),
                                  extra_row_values=extra_values,
                                  day_history=self._day_history, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -2572,7 +2597,7 @@ class StrategyEditor(QWidget):
             lmv_headers=all_headers,
             strategy_col_headers=[],
             lmv_first_row=self._lmv_first_row,
-            all_lmv_data=self._all_lmv_data,
+            all_lmv_data=self._rows_with_own_columns(),
             theme=self._theme,
             mode="condition",
             allow_self=False,

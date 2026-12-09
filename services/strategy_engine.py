@@ -1430,6 +1430,94 @@ def explain_condition(tokens: list, row_data: dict, all_data: list,
     return results
 
 
+def _cross_row_strategy_indexes(active: list, compiled_per_strat: list, all_dicts: list,
+                                agg_cache: dict, sym_index: dict, day_history,
+                                symbol_col: str) -> list:
+    """Per active strategy (parallel to *active*): a symbol index whose rows
+    also carry the strategy-column values that strategy reads from OTHER
+    stocks via "[Col of Symbol]", or None when it reads none (the plain
+    sheet index is enough). Issue #131: [IS_ACTIVE_MOVE of TECHM] in a
+    sector-momentum column always came back blank, because the sym index
+    only ever held each stock's raw sheet row, never its strategy columns.
+
+    Each owning strategy's columns are computed for every stock, column by
+    column, up to the last referenced one — the same per-row computation
+    apply_strategies' main loop does, so a stock's referenced value is the
+    one its own row gets (whether or not that stock passes the owning
+    strategy's row filter). Computing column by column lets a referenced
+    column itself read an earlier column of other stocks. A name several
+    active strategies share (cloned strategies — see issue #169) resolves
+    to the reading strategy's own column when it has one, else to the first
+    active strategy that does. Sheet columns are never shadowed.
+    """
+    sheet_keys = set(all_dicts[0]) if all_dicts else set()
+    col_names_per_strat = [[name for name, _ in cols] for cols, _ in compiled_per_strat]
+    all_strategy_cols = {name for names in col_names_per_strat for name in names}
+
+    def _cross_refs(compiled_list):
+        return {col for c in compiled_list if c is not None
+                for _var, col, _sym in c.col_of_vars
+                if col in all_strategy_cols and col not in sheet_keys}
+
+    wanted_per_strat = [
+        _cross_refs([c for _, c in cols] + [row_filter])
+        for cols, row_filter in compiled_per_strat
+    ]
+    wanted = set().union(*wanted_per_strat) if wanted_per_strat else set()
+    if not wanted:
+        return [None] * len(active)
+
+    # name -> owning strategy positions, in active order
+    owners: dict = {}
+    for si, names in enumerate(col_names_per_strat):
+        for name in names:
+            if name in wanted:
+                owners.setdefault(name, [])
+                if si not in owners[name]:
+                    owners[name].append(si)
+
+    # (strategy position, name) -> [value per row]
+    values: dict = {}
+    for si, (cols, _row_filter) in enumerate(compiled_per_strat):
+        upto = max((k + 1 for k, (name, _) in enumerate(cols) if name in wanted), default=0)
+        if not upto:
+            continue
+        rows = [dict(rd) for rd in all_dicts]
+        # Another strategy's already-computed columns this one reads cross-row.
+        for name in wanted - set(col_names_per_strat[si]):
+            done = [o for o in owners.get(name, []) if (o, name) in values]
+            if done:
+                for rd, v in zip(rows, values[(done[0], name)]):
+                    rd[name] = v
+        for name, compiled in cols[:upto]:
+            index = (build_symbol_index(rows, symbol_col)
+                     if compiled is not None and compiled.col_of_vars else sym_index)
+            col_vals = [evaluate_compiled(compiled, rd, all_dicts, agg_cache=agg_cache,
+                                          sym_index=index, day_history=day_history,
+                                          symbol_col=symbol_col)
+                        for rd in rows]
+            for rd, v in zip(rows, col_vals):
+                rd[name] = v
+            if name in wanted:
+                values[(si, name)] = col_vals
+
+    out = []
+    for si, reads in enumerate(wanted_per_strat):
+        if not reads:
+            out.append(None)
+            continue
+        rows = [dict(rd) for rd in all_dicts]
+        for name in reads:
+            owner = si if (si, name) in values else next(
+                (o for o in owners.get(name, []) if (o, name) in values), None)
+            if owner is None:
+                continue
+            for rd, v in zip(rows, values[(owner, name)]):
+                rd[name] = v
+        out.append(build_symbol_index(rows, symbol_col))
+    return out
+
+
 def apply_strategies(strategies: list, headers: list, data: list[list],
                      day_history: dict | None = None,
                      include_streak_columns: bool = True,
@@ -1542,6 +1630,12 @@ def apply_strategies(strategies: list, headers: list, data: list[list],
         for strat in active
     ]
 
+    # "[Col of Symbol]" where Col is a strategy column (issue #131): one sym
+    # index per strategy that needs it, carrying the other stocks' values of
+    # those columns; None = the plain sheet index above.
+    sym_index_per_strat = _cross_row_strategy_indexes(
+        active, compiled_per_strat, all_dicts, agg_cache, sym_index, day_history, symbol_col)
+
     new_data = []
     for row in data:
         row_dict = dict(zip(headers, row))
@@ -1563,19 +1657,21 @@ def apply_strategies(strategies: list, headers: list, data: list[list],
         # earlier sibling silently came back blank here even though testing
         # it in the editor showed a real value).
         per_strat = []   # (passed, [computed values in column order])
-        for strat, (col_compiled, row_filter_compiled) in zip(active, compiled_per_strat):
+        for strat, (col_compiled, row_filter_compiled), strat_sym_index in zip(
+                active, compiled_per_strat, sym_index_per_strat):
+            strat_sym_index = strat_sym_index if strat_sym_index is not None else sym_index
             enriched = dict(row_dict)
             values = []
             for col_name, compiled in col_compiled:
                 val = evaluate_compiled(compiled, enriched, all_dicts,
-                                        agg_cache=agg_cache, sym_index=sym_index,
+                                        agg_cache=agg_cache, sym_index=strat_sym_index,
                                         day_history=day_history, symbol_col=symbol_col)
                 enriched[col_name] = val
                 values.append(val)
             row_filter = strat.get("row_filter", [])
             passed = row_filter_compiled is None or bool(evaluate_compiled(
                 row_filter_compiled, enriched, all_dicts, agg_cache=agg_cache,
-                sym_index=sym_index, day_history=day_history, symbol_col=symbol_col))
+                sym_index=strat_sym_index, day_history=day_history, symbol_col=symbol_col))
             # "Days True"/"Since" — see this module's "Row-filter streak"
             # docstring section and compute_streak. Only computed for a row
             # that currently passes; when it doesn't, the extra_vals loop
