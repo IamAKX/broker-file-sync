@@ -583,3 +583,72 @@ def grouped_bar_chart(categories: list, series: list, width: int = 680, bar_h: i
         f'<svg width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
         f'xmlns="http://www.w3.org/2000/svg">{"".join(parts)}</svg>'
     )
+
+
+def count_and_line_chart(categories: list, bars: list, line: dict, width: int = 680, height: int = 260) -> str:
+    """Counts as grouped vertical bars on the left axis, one value as a line on
+    the right axis, against the same *categories* (#108: entries and exits per
+    time slot, plus the slots' summed yield %). *bars*: [{"label","color",
+    "values": [int, ...]}], *line*: {"label","color","values": [float|None, ...]}.
+    The right axis has its own zero line, so a negative yield dips below it."""
+    n = len(categories)
+    if not n or not bars:
+        return _no_data_svg(width, height)
+    pad_left, pad_right, pad_top, pad_bottom = 36, 44, 14, 30
+    plot_w, plot_h = width - pad_left - pad_right, height - pad_top - pad_bottom
+    count_hi = max(1, max((v or 0) for b in bars for v in b["values"]))
+    line_vals = [v for v in line["values"] if v is not None]
+    l_lo, l_hi = min(0.0, *line_vals) if line_vals else 0.0, max(0.0, *line_vals) if line_vals else 1.0
+    if l_lo == l_hi:
+        l_hi = l_lo + 1
+    slot = plot_w / n
+    group_w = slot * 0.7
+    bar_w = group_w / len(bars)
+
+    def y_count(v):
+        return pad_top + plot_h - v / count_hi * plot_h
+
+    def y_line(v):
+        return pad_top + plot_h - (v - l_lo) / (l_hi - l_lo) * plot_h
+
+    parts = []
+    for k in range(5):
+        gy = pad_top + plot_h * k / 4
+        parts.append(f'<line x1="{pad_left}" y1="{gy:.1f}" x2="{pad_left + plot_w}" y2="{gy:.1f}" '
+                     f'stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3 3"/>')
+        parts.append(f'<text x="{pad_left - 5}" y="{gy + 3:.1f}" text-anchor="end" font-family="sans-serif" '
+                     f'font-size="9" fill="#94a3b8">{count_hi * (4 - k) / 4:g}</text>')
+        parts.append(f'<text x="{pad_left + plot_w + 5}" y="{gy + 3:.1f}" text-anchor="start" font-family="sans-serif" '
+                     f'font-size="9" fill="{_esc(line.get("color", "#8250df"))}">'
+                     f'{l_hi - (l_hi - l_lo) * k / 4:.1f}</text>')
+    zero_y = y_line(0.0)
+    parts.append(f'<line x1="{pad_left}" y1="{zero_y:.1f}" x2="{pad_left + plot_w}" y2="{zero_y:.1f}" '
+                 f'stroke="{_esc(line.get("color", "#8250df"))}" stroke-width="1" opacity="0.35"/>')
+    for i, cat in enumerate(categories):
+        x0 = pad_left + slot * i + (slot - group_w) / 2
+        for j, b in enumerate(bars):
+            v = b["values"][i] or 0
+            top = y_count(v)
+            parts.append(
+                f'<rect x="{x0 + j * bar_w:.1f}" y="{top:.1f}" width="{max(bar_w - 1, 1):.1f}" '
+                f'height="{max(pad_top + plot_h - top, 0):.1f}" fill="{_esc(b["color"])}" rx="1">'
+                f'<title>{_esc(cat)} — {_esc(b["label"])}: {v}</title></rect>')
+            if v:
+                parts.append(f'<text x="{x0 + j * bar_w + bar_w / 2:.1f}" y="{top - 3:.1f}" text-anchor="middle" '
+                             f'font-family="sans-serif" font-size="8" fill="#334155">{v}</text>')
+        parts.append(f'<text x="{pad_left + slot * i + slot / 2:.1f}" y="{height - 12}" text-anchor="middle" '
+                     f'font-family="sans-serif" font-size="9" fill="#64748b">{_esc(cat)}</text>')
+    color = _esc(line.get("color", "#8250df"))
+    pts = [(pad_left + slot * i + slot / 2, y_line(v)) for i, v in enumerate(line["values"]) if v is not None]
+    if len(pts) > 1:
+        parts.append(f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="none" '
+                     f'stroke="{color}" stroke-width="2"/>')
+    for (x, y), (i, v) in zip(pts, [(i, v) for i, v in enumerate(line["values"]) if v is not None]):
+        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="{color}"><title>{_esc(categories[i])} — '
+                     f'{_esc(line["label"])}: {v:+.2f}%</title></circle>')
+    legend, extra = _legend_svg(
+        [{"label": b["label"], "color": b["color"]} for b in bars]
+        + [{"label": line["label"], "color": line.get("color", "#8250df"), "axis": "right"}],
+        width, height)
+    return (f'<svg width="{width}" height="{height + extra}" viewBox="0 0 {width} {height + extra}" '
+            f'xmlns="http://www.w3.org/2000/svg">{"".join(parts)}{"".join(legend)}</svg>')

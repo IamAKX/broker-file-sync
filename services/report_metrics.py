@@ -126,6 +126,40 @@ def investment_simulation(starting_amount: float, return_pct: float | None) -> d
     }
 
 
+def share_simulation(items: list, shares: float) -> dict:
+    """The "N shares of every stock" simulation (#106). *items* are
+    {"symbol", "entry", "yield"} dicts (a trade's entry price and its
+    directional yield %). Per trade: investment = entry price x shares, return
+    = investment x yield / 100 — for a plain trade that is exactly
+    (exit - entry) x shares for a BUY and (entry - exit) x shares for a SELL, and
+    for a scale-out trade (#94) it follows the blended yield. A trade with no
+    entry price or no yield can't be priced and is counted in *skipped*.
+
+    Returns {"shares", "rows": [{"symbol", "investment", "return"}, ...] in the
+    order of *items* (None for an unpriced one), "investment" and "total_return"
+    (sums over the priced trades), "return_pct" = total return / investment x 100
+    (None when nothing was invested), "count", "skipped"}."""
+    rows, invested, total, skipped = [], 0.0, 0.0, 0
+    for it in items:
+        entry, y = it.get("entry"), it.get("yield")
+        if entry is None or y is None or not shares or shares <= 0:
+            rows.append({"symbol": it.get("symbol", ""), "investment": None, "return": None})
+            skipped += 1
+            continue
+        inv = float(entry) * shares
+        ret = inv * y / 100.0
+        invested += inv
+        total += ret
+        rows.append({"symbol": it.get("symbol", ""), "investment": inv, "return": ret})
+    count = len(rows) - skipped
+    return {
+        "shares": shares, "rows": rows, "count": count, "skipped": skipped,
+        "investment": invested if count else None,
+        "total_return": total if count else None,
+        "return_pct": (total / invested * 100.0) if invested else None,
+    }
+
+
 def investment_equity_curve(starting_amount: float, period_returns: list) -> list:
     """Compounded equity curve, one value per *period_returns* entry — a
     None period (no trades that bucket) carries the value forward flat

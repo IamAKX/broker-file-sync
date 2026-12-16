@@ -78,6 +78,12 @@ def _parse_float(text: str, default: float) -> float:
         return default
 
 
+def _parse_shares(text: str):
+    """The optional "shares per stock" field: a positive number, else None (blank/invalid = no simulation)."""
+    value = _parse_float(text or "", 0.0)
+    return value if value > 0 else None
+
+
 def _clear_layout(layout):
     while layout.count():
         item = layout.takeAt(0)
@@ -126,6 +132,7 @@ def _build_lmv_html(report: dict, today: date | None = None) -> str:
         result = lmv_report_data.backtest_result(
             subject.get("strategy_a_id"), date_from, date_to,
             subject.get("investment_amount", lmv_report_data.DEFAULT_INVESTMENT_AMOUNT), stock)
+        result["shares_per_stock"] = subject.get("shares_per_stock")
         return backtest_report.build_html(result, doc_title=report.get("name", "LMV Back-test Report"))
 
     data = lmv_report_data.build_report_data(
@@ -142,7 +149,7 @@ def _build_lmv_html(report: dict, today: date | None = None) -> str:
         # didn't fire the alerts — always supplement from the backend
         # (best-effort: failures just fall back to local history).
         include_backend=True,
-        backtest=False, stock=stock,
+        backtest=False, stock=stock, shares_per_stock=subject.get("shares_per_stock"),
         compare=subject.get("compare"),
         indicator_ids=subject.get("indicator_ids"), indicator_symbols=subject.get("indicator_symbols"),
         indicator_days=int(subject.get("indicator_days") or 60),
@@ -166,6 +173,7 @@ def _build_emv_html(report: dict, today: date | None = None) -> str:
         result = emv_backtest.backtest_result(
             subject.get("strategy_id"), date_from, date_to,
             subject.get("investment_amount") or backtest_report.MIN_INVESTMENT, (subject.get("stock") or "").strip() or None)
+        result["shares_per_stock"] = subject.get("shares_per_stock")
         return backtest_report.build_html(result, doc_title=report.get("name", "EMV Back-test Report"))
 
     if subtype == "trend":
@@ -638,6 +646,12 @@ class ReportsScreen(QWidget):
         self._investment_edit = QLineEdit(str(int(lmv_report_data.DEFAULT_INVESTMENT_AMOUNT)))
         layout.addWidget(self._investment_edit)
 
+        layout.addWidget(self._field_label(
+            "Shares per stock (optional) — simulate buying/selling this many shares of every stock the strategy picked"))
+        self._shares_edit = QLineEdit()
+        self._shares_edit.setPlaceholderText("e.g. 5 — leave blank to skip")
+        layout.addWidget(self._shares_edit)
+
         self._add_indicator_fields(layout, with_symbols=True)
 
         layout.addWidget(self._field_label("Cross-Compare — compare two assets under Strategy A"))
@@ -1058,6 +1072,10 @@ class ReportsScreen(QWidget):
             f"Investment simulation amount (₹, minimum {int(backtest_report.MIN_INVESTMENT):,})"))
         self._emv_bt_amount = QLineEdit(str(int(backtest_report.MIN_INVESTMENT)))
         bt_lay.addWidget(self._emv_bt_amount)
+        bt_lay.addWidget(self._field_label("Shares per stock (optional) — simulate trading this many shares of each stock"))
+        self._emv_bt_shares = QLineEdit()
+        self._emv_bt_shares.setPlaceholderText("e.g. 5 — leave blank to skip")
+        bt_lay.addWidget(self._emv_bt_shares)
         bt_lay.addWidget(self._field_label(
             "The whole universe takes a while to simulate (a stock at a time) — pick one stock or a shorter period for a quick run."))
         layout.addWidget(self._emv_bt_frame)
@@ -1410,6 +1428,7 @@ class ReportsScreen(QWidget):
             self._lmv_stock_combo.setText(cfg.get("stock") or "")
             if cfg.get("investment_amount") is not None:
                 self._investment_edit.setText(str(int(cfg["investment_amount"])))
+            self._shares_edit.setText(f'{cfg["shares_per_stock"]:g}' if cfg.get("shares_per_stock") else "")
             self._prefill_indicator_fields(cfg)
             compare = cfg.get("compare") or {}
             self._select_data(self._compare_mode_combo, compare.get("mode", "stock"))
@@ -1429,6 +1448,7 @@ class ReportsScreen(QWidget):
                     if d.isValid():
                         edit.setDate(d)
                 self._emv_bt_amount.setText(str(int(cfg.get("investment_amount") or backtest_report.MIN_INVESTMENT)))
+                self._emv_bt_shares.setText(f'{cfg["shares_per_stock"]:g}' if cfg.get("shares_per_stock") else "")
             elif subtype == "trend":
                 self._select_data(self._emv_trend_category, cfg.get("category_id"))
                 self._select_data(self._emv_trend_timeframe, cfg.get("timeframe", "Daily"))
@@ -1538,6 +1558,7 @@ class ReportsScreen(QWidget):
                 "strategy_a_id": strategy_a_id,
                 "strategy_b_id": strategy_b_id,
                 "investment_amount": investment_amount,
+                "shares_per_stock": _parse_shares(self._shares_edit.text()),
                 "source": self._lmv_source_combo.currentData(),
                 "stock": stock_symbol,
                 "compare": {
@@ -1582,6 +1603,7 @@ class ReportsScreen(QWidget):
                     "from": lo.isoformat(), "to": hi.isoformat(),
                     "from_first_day": self._emv_bt_first_day.isChecked(),
                     "investment_amount": amount,
+                    "shares_per_stock": _parse_shares(self._emv_bt_shares.text()),
                 }
                 self._active_report["columns"] = []
             elif subtype == "trend":

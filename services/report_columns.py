@@ -17,6 +17,8 @@ from services.report_engine import templates
 
 LMV_DEFAULT_COLUMNS = ["Strategy", "Ticker", "Direction", "Entry", "Exit", "Yield", "Days True", "Status"]
 LMV_EXTRA_COLUMNS = ["Sector", "Entry Time", "Exit Time", "High", "Low", "Score"]
+# Added to the table automatically when the report simulates N shares per stock (#106).
+LMV_SHARE_COLUMNS = ["Investment (₹)", "Return (₹)"]
 
 EMV_DEFAULT_COLUMNS = ["Stock", "Sector", "Fuku Score"]
 EMV_FIXED_COLUMNS = ["Stock", "Sector", "Fuku Score"]
@@ -47,7 +49,7 @@ def _fmt_dt(value) -> str:
 def lmv_catalog(metric_names: list | None = None) -> list:
     """Every column a LMV trade table can show: defaults, signal extras,
     then the strategy's own target/stop-loss metric names."""
-    out = list(LMV_DEFAULT_COLUMNS) + LMV_EXTRA_COLUMNS
+    out = list(LMV_DEFAULT_COLUMNS) + LMV_EXTRA_COLUMNS + LMV_SHARE_COLUMNS
     out += [n for n in (metric_names or []) if n and n not in out]
     return out
 
@@ -99,6 +101,11 @@ def lmv_cell(column: str, strategy_name: str, row: dict, fmt_pct) -> str:
         return _fmt_price(trade.get("running_low"))
     if column == "Score":
         return _fmt_price(trade.get("score"))
+    if column == "Investment (₹)":
+        return _fmt_price(row.get("sim_investment"))
+    if column == "Return (₹)":
+        v = row.get("sim_return")
+        return f"{v:+,.2f}" if v is not None else "—"
     for m in (trade.get("metrics") or {}).values():
         if m.get("name") == column:
             return _fmt_price(m.get("value"))

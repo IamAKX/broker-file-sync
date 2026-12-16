@@ -462,14 +462,103 @@ def compute_strategy_summary(strategy_id: str, date_from: date | None, date_to: 
     }
 
 
+def top_bottom_stocks(summary: dict, limit: int = 3) -> dict:
+    """The strategy's best and worst stocks by yield (#108): {"top": [...],
+    "bottom": [...]}, each {"symbol", "sector", "yield", "trades"}. A stock's
+    yield is the sum of its trades' yields in the period (one trade per stock is
+    the usual case); a stock whose trades have no yield is left out. The lists
+    never share a stock: with fewer than 2*limit stocks the best are taken
+    first, so a short list isn't shown twice as both a gainer and a loser."""
+    by_symbol: dict = {}
+    for r in summary["rows"]:
+        if r["yield"] is None or not r["symbol"]:
+            continue
+        e = by_symbol.setdefault(r["symbol"], {
+            "symbol": r["symbol"], "sector": (r["trade"] or {}).get("sector") or "—",
+            "yield": 0.0, "trades": 0})
+        e["yield"] += r["yield"]
+        e["trades"] += 1
+        if e["sector"] == "—":
+            e["sector"] = (r["trade"] or {}).get("sector") or "—"
+    ranked = sorted(by_symbol.values(), key=lambda e: (-e["yield"], e["symbol"]))
+    top = [e for e in ranked[:limit] if e["yield"] > 0]
+    left = [e for e in ranked if e not in top]
+    bottom = [e for e in sorted(left, key=lambda e: (e["yield"], e["symbol"]))[:limit] if e["yield"] < 0]
+    return {"top": top, "bottom": bottom}
+
+
+def _parse_dt(value) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _slot_label(hour: int) -> str:
+    """"9-10", "10-11" ... — the trading day's last slot ends at the 15:40 the
+    client asked for ("till 3-3:40") rather than at 16."""
+    return f"{hour}-15:40" if hour >= 15 else f"{hour}-{hour + 1}"
+
+
+def hourly_classification(summary: dict) -> list:
+    """Time-of-day classification of the strategy's trades (#108): one row per
+    hour from the hour of the first alert to the hour of the last, each
+    {"slot", "entries", "exits", "yield"} where *entries* counts alerts that
+    fired in the hour, *exits* counts trades that ended in the hour and *yield*
+    is the sum of those exited trades' yield %. A trade still open (partially
+    achieved) has fired but not exited. Times of day are pooled across the
+    period's days. Empty when no trade carries a time."""
+    entries: dict = {}
+    exits: dict = {}
+    yields: dict = {}
+    for r in summary["rows"]:
+        t = r["trade"] or {}
+        e_dt = _parse_dt(t.get("entry_time"))
+        if e_dt:
+            h = min(e_dt.hour, 15)
+            entries[h] = entries.get(h, 0) + 1
+        if t.get("resolution") == RESOLUTION_PARTIAL:
+            continue
+        x_dt = _parse_dt(t.get("resolved_at"))
+        if x_dt:
+            h = min(x_dt.hour, 15)
+            exits[h] = exits.get(h, 0) + 1
+            if r["yield"] is not None:
+                yields[h] = yields.get(h, 0.0) + r["yield"]
+    hours = sorted(set(entries) | set(exits))
+    if not hours:
+        return []
+    return [{"slot": _slot_label(h), "entries": entries.get(h, 0), "exits": exits.get(h, 0),
+             "yield": yields.get(h, 0.0)} for h in range(hours[0], hours[-1] + 1)]
+
+
+def annotate_share_simulation(summary: dict, shares: float | None) -> dict | None:
+    """#106: runs the "N shares of every stock" simulation over a summary's
+    trades, stores it as summary["share_sim"] and puts each trade's own
+    investment / return on its row (the report table's Investment / Return
+    columns). None when *shares* isn't a positive number."""
+    if not shares or shares <= 0:
+        summary["share_sim"] = None
+        return None
+    sim = report_metrics.share_simulation(
+        [{"symbol": r["symbol"], "entry": r["entry"], "yield": r["yield"]} for r in summary["rows"]], shares)
+    for r, cell in zip(summary["rows"], sim["rows"]):
+        r["sim_investment"], r["sim_return"] = cell["investment"], cell["return"]
+    summary["share_sim"] = sim
+    return sim
+
+
 def build_report_data(strategy_a_id: str, strategy_b_id: str | None,
                        timeframe: str, date_from: date | None, date_to: date | None,
                        investment_amount: float = DEFAULT_INVESTMENT_AMOUNT,
                        include_backend: bool = False,
                        compare: dict | None = None,
                        indicator_ids: list | None = None, indicator_symbols: list | None = None,
-                       indicator_days: int = 60, backtest: bool = False, stock: str | None = None) -> dict:
-    """*backtest*: replay the strategies' alert rules over stored end-of-day LMV
+                       indicator_days: int = 60, backtest: bool = False, stock: str | None = None,
+                       shares_per_stock: float | None = None) -> dict:
+    """*shares_per_stock*: #106 — also simulate buying/selling that many shares of
+    every stock the strategy picked (see report_metrics.share_simulation).
+    *backtest*: replay the strategies' alert rules over stored end-of-day LMV
     data instead of reading the alerts they actually recorded (see
     services.strategy_backtest). *compare*: optional {"mode": "stock"|"sector", "asset_1", "asset_2"}
     for the Cross-Compare section. *timeframe* is the CURVE'S bucketing granularity (daily/weekly/
@@ -505,6 +594,9 @@ def build_report_data(strategy_a_id: str, strategy_b_id: str | None,
         bucket_keys = []
 
     investment = report_metrics.investment_simulation(investment_amount, summary_a["blended_yield"])
+    annotate_share_simulation(summary_a, shares_per_stock)
+    if summary_b:
+        annotate_share_simulation(summary_b, shares_per_stock)
     indicator_charts_by_symbol = _indicator_charts(
         summary_a, indicator_ids, indicator_symbols, indicator_days, date_to)
 
@@ -519,6 +611,7 @@ def build_report_data(strategy_a_id: str, strategy_b_id: str | None,
         "curve_b": curve_b,
         "investment": investment,
         "investment_amount": investment_amount,
+        "shares_per_stock": shares_per_stock if shares_per_stock and shares_per_stock > 0 else None,
         "timeframe": timeframe,
         "compare": compare or {},
         "date_from": date_from,
@@ -621,6 +714,84 @@ def _backtest_note_block(data: dict, summaries: list) -> tuple:
     return templates.section("About this back-test", body), 150 + 24 * len(notes)
 
 
+def _gainers_losers_blocks(summary: dict) -> list:
+    """#108: the strategy's best stock, then its 3 top gainers and 3 top losers
+    (yield % and sector alongside), placed before the efficiency ratios."""
+    gl = top_bottom_stocks(summary)
+    if not gl["top"] and not gl["bottom"]:
+        return []
+    html_ = ""
+    if gl["top"]:
+        best = gl["top"][0]
+        html_ += (
+            '<div class="kpi-row">'
+            + templates.kpi_card("Stock of the Strategy", best["symbol"],
+                                 sublabel=f'{best["sector"]} · highest yield', kind="positive")
+            + templates.kpi_card("Best Yield", _fmt_pct(best["yield"]), kind="positive")
+            + "</div>")
+
+    def _table(items):
+        return templates.data_table(
+            ["#", "Stock", "Sector", "Yield %"],
+            [[str(i), e["symbol"], e["sector"], _fmt_pct(e["yield"])] for i, e in enumerate(items, 1)])
+
+    if gl["top"]:
+        html_ += '<p style="font-size:11px;font-weight:600;margin:8px 0 4px 0;">Top gainers</p>' + _table(gl["top"])
+    if gl["bottom"]:
+        html_ += '<p style="font-size:11px;font-weight:600;margin:8px 0 4px 0;">Top losers</p>' + _table(gl["bottom"])
+    rows = len(gl["top"]) + len(gl["bottom"])
+    return [(templates.section("Top Gainers and Losers", html_), 38 + 78 + 60 + 26 * rows)]
+
+
+def _hourly_blocks(summary: dict) -> list:
+    """#108: time-based classification — a table and a chart of how many alerts
+    fired and exited in each hour, and the summed yield of those that exited."""
+    slots = hourly_classification(summary)
+    if not slots:
+        return []
+    table = templates.data_table(
+        ["Time Slot", "Entries", "Exits", "Sum of % Yield"],
+        [[s["slot"], str(s["entries"]), str(s["exits"]), _fmt_pct(s["yield"])] for s in slots])
+    chart = charts.count_and_line_chart(
+        [s["slot"] for s in slots],
+        [{"label": "Entries", "color": "#2979FF", "values": [s["entries"] for s in slots]},
+         {"label": "Exits", "color": "#D97706", "values": [s["exits"] for s in slots]}],
+        {"label": "Sum of % yield", "color": "#8250df", "values": [s["yield"] for s in slots]})
+    note = ('<p class="fk-note">Each row is one hour of the trading day, pooled across the report\'s dates, from the '
+            "hour of the first alert to the hour of the last. <b>Entries</b> = alerts that fired in the hour; "
+            "<b>Exits</b> = trades that ended in the hour; <b>Sum of % yield</b> = the yield of the trades that "
+            "exited in that hour.</p>")
+    return [(templates.section("Time-based Classification", table + chart + note),
+             38 + 30 + 26 * len(slots) + 290 + 40)]
+
+
+def _share_sim_block(summary: dict, with_name: bool = False) -> tuple:
+    """#106: investment / return / % return when the user trades N shares of
+    every stock the strategy picked."""
+    sim = summary["share_sim"]
+    ret_kind = "neutral" if sim["total_return"] is None else ("positive" if sim["total_return"] >= 0 else "negative")
+    shares = f'{sim["shares"]:g}'
+    cards = (
+        templates.kpi_card("Stocks Traded", str(sim["count"]), sublabel=f"{shares} share(s) each")
+        + templates.kpi_card("Total Investment",
+                             f'₹{sim["investment"]:,.2f}' if sim["investment"] is not None else "—",
+                             sublabel="Σ entry price × shares")
+        + templates.kpi_card("Total Return",
+                             f'₹{sim["total_return"]:+,.2f}' if sim["total_return"] is not None else "—",
+                             sublabel="Σ profit per share × shares", kind=ret_kind)
+        + templates.kpi_card("% Return", _fmt_pct(sim["return_pct"]), sublabel="return ÷ investment", kind=ret_kind)
+    )
+    skipped = (f'<p class="fk-note">{sim["skipped"]} trade(s) without an entry or exit price are not included.</p>'
+               if sim["skipped"] else "")
+    body = (f'<div class="kpi-row">{cards}</div>' + skipped
+            + '<p style="color:#64748b;font-size:10px;">Hypothetical simulation only. For a SELL strategy the return is '
+              "(entry − exit) × shares; a trade that booked some targets uses its blended yield. Each trade's own "
+              "investment and return are in the table's Investment (₹) and Return (₹) columns.</p>")
+    title = f'Simulated Strategy Return — {shares} share(s) per stock' + (
+        f' — {summary["name"]}' if with_name else "")
+    return templates.section(title, body), 38 + 78 + 40 + (20 if skipped else 0)
+
+
 def build_report_pages(data: dict, columns: list | None = None) -> list:
     """Builds the report's physical pages (see services.report_engine.
     templates' docstring for why pagination is decided here, in Python, not
@@ -707,6 +878,9 @@ def build_report_pages(data: dict, columns: list | None = None) -> list:
     all_trades = summary_a["trades"] + (summary_b["trades"] if comparing else [])
     available = report_columns.lmv_catalog(report_columns.lmv_metric_names(all_trades))
     columns = report_columns.resolve_columns(columns, available, report_columns.LMV_DEFAULT_COLUMNS)
+    if data.get("shares_per_stock"):
+        # #106: asking for a share count means wanting its money columns.
+        columns = columns + [c for c in report_columns.LMV_SHARE_COLUMNS if c not in columns]
 
     def _table_rows(summary):
         return [
@@ -737,6 +911,10 @@ def build_report_pages(data: dict, columns: list | None = None) -> list:
             f'Cross-Compare — {cmp_rows[0]["name"]} vs {cmp_rows[1]["name"]}', cmp_html),
             38 + 90 + (220 if has_yields else 0)))
 
+    blocks += _gainers_losers_blocks(summary_a)
+    if not data.get("backtest") and not data.get("stock"):
+        blocks += _hourly_blocks(summary_a)
+
     ratio_cards = (
         templates.kpi_card("Sharpe Ratio", _fmt_ratio(summary_a["sharpe"]))
         + templates.kpi_card("Sortino Ratio", _fmt_ratio(summary_a["sortino"]))
@@ -760,6 +938,9 @@ def build_report_pages(data: dict, columns: list | None = None) -> list:
     )
     blocks.append((templates.section(
         f'₹{data["investment_amount"]:,.0f} Investment Simulation', inv_html), 38 + 78 + 24))
+    for summary in [summary_a] + ([summary_b] if comparing else []):
+        if summary.get("share_sim"):
+            blocks.append(_share_sim_block(summary, with_name=comparing))
 
     for symbol, sections in data.get("indicator_charts") or []:
         for title, svg in sections:

@@ -14,7 +14,8 @@ produced. A trade is a dict:
     — the outcome pill colour), extra ({column name: value} informational columns).
 
 and the *result* is {"kind": "LMV"/"EMV", "name", "symbol" (None = whole strategy),
-"date_from", "date_to", "investment_amount", "trades", "open_trades" (still open at
+"date_from", "date_to", "investment_amount", "shares_per_stock" (optional, #106),
+"trades", "open_trades" (still open at
 the end of the range, not counted), "notes" [str], "method" (html describing how the
 trades were simulated), "extra_columns" [names]}.
 
@@ -286,6 +287,27 @@ def build_pages(result: dict) -> list:
                 + templates.data_table(["Stock", "Trades", "Total Yield", "Win Rate"], rows(bottom)))),
                 38 + 2 * (30 + 26 * 5) + 40))
 
+    shares = result.get("shares_per_stock")
+    sim = report_metrics.share_simulation(
+        [{"symbol": t["symbol"], "entry": t["entry"], "yield": t["yield"]} for t in ordered], shares
+    ) if shares and shares > 0 else None
+    if sim:
+        kind = _kind(sim["total_return"])
+        skipped = (f'<p class="fk-note">{sim["skipped"]} trade(s) without an entry or exit price are not included.</p>'
+                   if sim["skipped"] else "")
+        blocks.append((templates.section(f'Simulated Strategy Return — {shares:g} share(s) per stock', (
+            '<div class="kpi-row">'
+            + templates.kpi_card("Trades", str(sim["count"]), sublabel=f"{shares:g} share(s) each")
+            + templates.kpi_card("Total Investment", f'₹{sim["investment"]:,.2f}' if sim["investment"] is not None else "—",
+                                 sublabel="Σ entry price × shares")
+            + templates.kpi_card("Total Return", f'₹{sim["total_return"]:+,.2f}' if sim["total_return"] is not None else "—",
+                                 sublabel="Σ profit per share × shares", kind=kind)
+            + templates.kpi_card("% Return", _pct(sim["return_pct"]), sublabel="return ÷ investment", kind=kind)
+            + '</div>' + skipped
+            + '<p style="color:#64748b;font-size:10px;">Hypothetical simulation only. For a SELL the return is '
+              "(entry − exit) × shares. Each trade's investment and return are in the Trade Ledger.</p>")),
+            38 + 78 + 40 + (20 if skipped else 0)))
+
     method = result.get("method") or ""
     notes = "".join(f'<p class="fk-note"><b>Note:</b> {templates.esc(n)}.</p>' for n in result.get("notes") or [])
     open_note = (f'<p class="fk-note">{result["open_trades"]} trade(s) were still open at the end of the period and '
@@ -295,6 +317,8 @@ def build_pages(result: dict) -> list:
 
     extra_columns = list(result.get("extra_columns") or [])
     headers = ["#", "Stock", "Direction", "Entry Date", "Entry", "Exit Date", "Exit", "Yield", "Days", "Outcome"] + extra_columns
+    if sim:
+        headers += ["Investment (₹)", "Return (₹)"]
     ledger = []
     for i, t in enumerate(ordered, start=1):
         ledger.append([
@@ -302,7 +326,10 @@ def build_pages(result: dict) -> list:
             _date_str(t["exit_date"]), _num(t["exit"]), _pct(t["yield"]),
             str((t["exit_date"] - t["entry_date"]).days),
             templates.status_pill(t.get("outcome") or "—", t.get("kind", "neutral")),
-        ] + [_cell(t.get("extra", {}).get(c)) for c in extra_columns])
+        ] + [_cell(t.get("extra", {}).get(c)) for c in extra_columns]
+            + ([_num(sim["rows"][i - 1]["investment"]),
+                f'{sim["rows"][i - 1]["return"]:+,.2f}' if sim["rows"][i - 1]["return"] is not None else "—"]
+               if sim else []))
     return emv_report_data._flow_pages(page1, page1_used, blocks, "Trade Ledger", headers, ledger, {"Outcome"},
                                        table_empty=not ledger)
 
