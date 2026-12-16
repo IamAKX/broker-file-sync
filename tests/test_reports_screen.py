@@ -1193,3 +1193,56 @@ def test_emv_backtest_from_first_synced_day(monkeypatch):
                                 "from_first_day": True, "investment_amount": 9000}
     reports._build_report_html(report)
     assert seen["a"] == (date(2025, 6, 27), date(2026, 3, 1), 9000, None)
+
+
+# ── #106: optional "shares per stock" field ──────────────────────────────
+
+def test_parse_shares_accepts_positive_numbers_only():
+    from screens.reports import _parse_shares
+
+    assert _parse_shares("5") == 5.0 and _parse_shares(" 2.5 ") == 2.5
+    for bad in ("", "  ", "0", "-3", "abc", None):
+        assert _parse_shares(bad) is None
+
+
+def test_lmv_wizard_saves_restores_and_renders_shares_per_stock(screen, qapp):
+    from services import report_store, strategy_store
+
+    strategy_store.save_strategy(strategy_store.new_strategy("Alpha"))
+    screen._start_new_report(report_store.REPORT_TYPE_LMV)
+    assert screen._shares_edit.text() == ""
+    screen._name_edit.setText("With shares")
+    screen._shares_edit.setText("5")
+    screen._save_and_generate()
+    qapp.processEvents()
+    saved = report_store.load_all()[0]
+    assert saved["subject_config"]["shares_per_stock"] == 5.0
+
+    screen._start_new_report(report_store.REPORT_TYPE_LMV)
+    screen._prefill_fields(saved)
+    assert screen._shares_edit.text() == "5"
+
+    screen._name_edit.setText("Blank")
+    screen._shares_edit.setText("")
+    screen._save_and_generate()
+    qapp.processEvents()
+    assert report_store.load_all()[-1]["subject_config"]["shares_per_stock"] is None
+
+
+def test_emv_backtest_wizard_saves_and_restores_shares_per_stock(screen, qapp, monkeypatch):
+    from services import report_store
+
+    _bt_strategy(monkeypatch)
+    screen._start_new_report(report_store.REPORT_TYPE_EMV)
+    screen._select_data(screen._emv_subtype_combo, "backtest")
+    assert screen._emv_bt_shares.text() == ""
+    screen._name_edit.setText("BT shares")
+    screen._emv_bt_shares.setText("10")
+    screen._save_and_generate()
+    qapp.processEvents()
+    saved = report_store.load_all()[0]
+    assert saved["subject_config"]["shares_per_stock"] == 10.0
+
+    screen._start_new_report(report_store.REPORT_TYPE_EMV)
+    screen._prefill_fields(saved)
+    assert screen._emv_bt_shares.text() == "10"

@@ -760,7 +760,7 @@ def _hourly_blocks(summary: dict) -> list:
     note = ('<p class="fk-note">Each row is one hour of the trading day, pooled across the report\'s dates, from the '
             "hour of the first alert to the hour of the last. <b>Entries</b> = alerts that fired in the hour; "
             "<b>Exits</b> = trades that ended in the hour; <b>Sum of % yield</b> = the yield of the trades that "
-            "exited in that hour.</p>")
+            "exited in that hour — trades whose exit price was not recorded count as exits but add nothing to the yield.</p>")
     return [(templates.section("Time-based Classification", table + chart + note),
              38 + 30 + 26 * len(slots) + 290 + 40)]
 
