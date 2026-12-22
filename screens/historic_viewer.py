@@ -1,3 +1,5 @@
+import re
+
 import font_scale
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget, QTableWidgetItem,
@@ -13,6 +15,16 @@ from components.color_filter import ColorColumnFilter
 from components.sortable_table import HeaderSorter, SortableItem
 
 _CATEGORIES = ["All", "Daily", "Weekly", "Monthly", "Common"]
+
+_NUMBER_RE = re.compile(r"-?(0|[1-9]\d*)(\.\d+)?")
+
+
+def _excel_value(text: str):
+    """Cell text -> a real number when it is one, so Excel can sort/sum the
+    exported column instead of treating it as text."""
+    if not _NUMBER_RE.fullmatch(text):
+        return text
+    return float(text) if "." in text else int(text)
 
 
 class HistoricDataViewer(QWidget):
@@ -67,15 +79,21 @@ class HistoricDataViewer(QWidget):
     button's job, same reasoning screens.live_viewer's own column-order
     reset draws between "this popup's on-screen state" and "a saved
     cross-session preference".
+
+    *export_name* (defaults to None — no button): shows a "⭳ Export" button,
+    same as LMV's, that saves what's on screen (visible columns in their
+    current order, filtered/sorted rows) to "<export_name>_<date>.xlsx".
     """
 
     def __init__(self, headers: list, rows: list, date_str: str, theme=None,
                  parent=None, title: str = None, frozen_headers: list = None,
-                 cell_highlights: dict = None, column_categories: dict = None):
+                 cell_highlights: dict = None, column_categories: dict = None,
+                 export_name: str = None):
         super().__init__(parent)
         self._theme = theme
         self._headers = headers
         self._date_str = date_str
+        self._export_name = export_name
         self._symbol_col = headers.index("Symbol") if "Symbol" in headers else -1
         self._sector_col = headers.index("Sector") if "Sector" in headers else -1
         self._visible_cols = set(range(len(headers)))
@@ -174,6 +192,16 @@ class HistoricDataViewer(QWidget):
         )
         self._reset_btn.clicked.connect(self._reset_columns)
         toolbar.addWidget(self._reset_btn)
+
+        if self._export_name:
+            self._export_btn = QPushButton("⭳  Export")
+            self._export_btn.setFixedHeight(30)
+            self._export_btn.setFont(font_scale.font(font_scale.SMALL, False))
+            self._export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._export_btn.setToolTip("Save the rows and columns shown here to an Excel file.")
+            self._export_btn.setStyleSheet(self._reset_btn.styleSheet())
+            self._export_btn.clicked.connect(self._export)
+            toolbar.addWidget(self._export_btn)
 
         layout.addLayout(toolbar)
 
@@ -328,6 +356,46 @@ class HistoricDataViewer(QWidget):
         )
         extra = self._color_filter.summary()
         self._stock_count_lbl.setText(f"Stocks : {visible}" + (f"  ·  {extra}" if extra else ""))
+
+    # ── Export ────────────────────────────────────────────────────────────────
+
+    def _visible_table_data(self) -> tuple:
+        """(headers, rows) exactly as on screen: visible columns in display
+        order, visible rows in their current sort order."""
+        hdr = self._table.horizontalHeader()
+        cols = [
+            c for c in (hdr.logicalIndex(v) for v in range(self._table.columnCount()))
+            if not self._table.isColumnHidden(c)
+        ]
+        rows = [
+            [_excel_value(self._table.item(r, c).text()) for c in cols]
+            for r in range(self._table.rowCount()) if not self._table.isRowHidden(r)
+        ]
+        return [str(self._headers[c]) for c in cols], rows
+
+    def _export(self):
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        from services.lmv_export import export_xlsx
+
+        headers, rows = self._visible_table_data()
+        if not rows:
+            QMessageBox.information(self, "Export", "Nothing to export — no rows are shown.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export", f"{self._export_name}_{self._date_str}.xlsx", "Excel Workbook (*.xlsx)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            # No renames: 'Main Column Name' is an LMV setting this grid
+            # doesn't display, so the file keeps the headers seen on screen.
+            export_xlsx(path, headers, rows, rename_map={}, sheet_title=self._date_str or "Export")
+        except Exception as exc:
+            QMessageBox.warning(self, "Export Failed", f"Could not export:\n\n{exc}")
+            return
+        QMessageBox.information(self, "Export", f"Exported {len(rows)} rows to:\n{path}")
 
     # ── Reset ─────────────────────────────────────────────────────────────────
 

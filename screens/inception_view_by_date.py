@@ -763,7 +763,7 @@ class InceptionViewByDateScreen(QWidget):
             headers, table_rows, self._selected_date.strftime("%d-%b-%Y"), theme=t,
             title=f"Inception — {self._selected_date.strftime('%d-%b-%Y')}",
             frozen_headers=_FROZEN_HEADERS, cell_highlights=cell_highlights,
-            column_categories=column_categories,
+            column_categories=column_categories, export_name="emv_export",
         )
         viewer.show()
         self._viewers.append(viewer)

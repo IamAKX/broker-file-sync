@@ -1,5 +1,5 @@
 """
-Export Live Master View data to an .xlsx file.
+Export Live Master View (and EMV View by Date) data to an .xlsx file.
 
 Column headers are overridden by the 'Main Column Name' rename map from
 config_store: any displayed header that has a renamed entry is written using
@@ -16,7 +16,7 @@ def apply_rename(headers: list, rename_map: dict) -> list:
 
 
 def export_xlsx(output_path: str, headers: list, rows: list,
-                rename_map: dict = None) -> None:
+                rename_map: dict = None, sheet_title: str = "LMV Export") -> None:
     """Write *headers*/*rows* to *output_path* as a styled .xlsx workbook."""
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment
@@ -29,7 +29,7 @@ def export_xlsx(output_path: str, headers: list, rows: list,
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "LMV Export"
+    ws.title = sheet_title
 
     header_font = Font(bold=True, color="FFFFFF")
     header_fill = PatternFill("solid", fgColor="2E4057")
