@@ -13,6 +13,7 @@ from services.file_reader import (
     read_nifty_invest_multi,
     read_sharekhan,
     _SHAREKHAN_HEADERS,
+    _SHAREKHAN_OPTIONAL_HEADERS,
     _SHAREKHAN_HEADER_ROW,
 )
 
@@ -223,8 +224,8 @@ def test_read_sharekhan_standard_column_order(tmp_path):
 
     headers, rows = read_sharekhan(path)
 
-    assert headers == _SHAREKHAN_HEADERS
-    assert rows == [data_row]
+    assert headers == _SHAREKHAN_HEADERS + _SHAREKHAN_OPTIONAL_HEADERS
+    assert rows == [data_row + [None, None, None]]   # old layout: optional columns blank
 
 
 def test_read_sharekhan_locates_columns_by_name_when_rearranged(tmp_path):
@@ -240,7 +241,7 @@ def test_read_sharekhan_locates_columns_by_name_when_rearranged(tmp_path):
 
     # Output order is always _SHAREKHAN_HEADERS' order, regardless of the
     # file's own column order — every downstream caller relies on that.
-    assert headers == _SHAREKHAN_HEADERS
+    assert headers == _SHAREKHAN_HEADERS + _SHAREKHAN_OPTIONAL_HEADERS
     current_idx = _SHAREKHAN_HEADERS.index("Current")
     open_idx = _SHAREKHAN_HEADERS.index("Open")
     # In the scrambled file, "Current" sits where "Open" used to be and
@@ -295,7 +296,7 @@ def test_read_sharekhan_works_for_xls_too(tmp_path, monkeypatch):
 
     headers, rows = read_sharekhan(str(tmp_path / "sk.xls"))
 
-    assert headers == _SHAREKHAN_HEADERS
+    assert headers == _SHAREKHAN_HEADERS + _SHAREKHAN_OPTIONAL_HEADERS
     current_idx = _SHAREKHAN_HEADERS.index("Current")
     file_current_col = scrambled_headers.index("Current")
     assert rows[0][current_idx] == scrambled_row[file_current_col]

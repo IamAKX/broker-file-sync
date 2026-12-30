@@ -15,7 +15,9 @@ Column positions within each read result (0-based within the extracted cols):
   Sharekhan  : [0]=Scrip Name, [1]=Lot Size, [2]=% Change, [3]=Current,
                [4]=Open, [5]=High, [6]=Low, [7]=Close, [8]=Avg Rate,
                [9]=OI Difference Percentage, [10]=P.High, [11]=P.Low,
-               [12]=Qty, [13]=P.Quantity, [14]=TurnOver
+               [12]=Qty, [13]=P.Quantity, [14]=TurnOver,
+               [15]=Total Buy Qty, [16]=Total Sell Qty, [17]=Open Interest
+               (last three blank if the export doesn't have them)
   ReliableSoft: [0]=ScripName (FK — omitted from output), [1]=callstrikehighestoi,
                [2]=Callstrikewithsecondhighestoi, [3]=PutStrikeWithsecondHighestOI,
                [4]=TodayPutHighestStrike

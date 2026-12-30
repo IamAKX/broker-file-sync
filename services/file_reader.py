@@ -39,6 +39,12 @@ _SHAREKHAN_HEADERS = [
     "Close", "Avg Rate", "OI Difference Percentage", "P.High", "P.Low",
     "Qty", "P.Quantity", "TurnOver",
 ]
+# Columns an account only has if they were added to its TradeTiger Market
+# Watch. Read when present; otherwise the column is still output (so the LMV
+# layout is the same for everyone) with every cell None, which the daily
+# snapshot upload skips. Always AFTER the required block — callers index into
+# that block by position.
+_SHAREKHAN_OPTIONAL_HEADERS = ["Total Buy Qty", "Total Sell Qty", "Open Interest"]
 _RELIABLE_COLS   = [1, 4, 5, 10, 11]
 _NIFTY_COLS      = [0, 2]
 _MARKET_PROFILE_COLS = [1, 6, 7, 8]   # B=stock(key), G=VAH, H=POC, I=VAL
@@ -109,6 +115,43 @@ def _resolve_header_indices(header_row: list, col_names: list[str]) -> list[int]
     return [normalized.index(name) for name in col_names]
 
 
+def norm_header(h) -> str:
+    """Header-cell text normalised for matching: collapses runs of whitespace
+    (incl. NBSP/newlines that DDE-fed header cells sometimes carry) and
+    ignores case, so a cosmetically different header still resolves."""
+    return " ".join(str(h).replace("\xa0", " ").split()).lower() if h is not None else ""
+
+
+def optional_quantity(value):
+    """A cell of an optional column as a number, or None when it holds no
+    usable quantity. Blank .xls cells arrive as "" — uploading that would
+    register the metric as text on the backend and drop that day's real
+    numbers — and COM reports error cells (#N/A) as large negative ints."""
+    if value is None or isinstance(value, bool):
+        return None
+    if not isinstance(value, (int, float)):
+        try:
+            value = float(str(value).replace(",", "").strip())
+        except ValueError:
+            return None
+    return value if 0 <= value < float("inf") else None
+
+
+def append_optional_columns(header_row: list, rows: list, headers: list, data: list,
+                            optional_names: list) -> tuple[list, list]:
+    """Append *optional_names* to an already-extracted (headers, data) pair,
+    taken from the same sheet's full *header_row*/*rows*."""
+    normalized = [norm_header(h) for h in header_row]
+    indices = [normalized.index(norm_header(n)) if norm_header(n) in normalized else None
+               for n in optional_names]
+    data = [
+        out + [optional_quantity(row[i]) if i is not None and i < len(row) else None
+               for i in indices]
+        for out, row in zip(data, rows)
+    ]
+    return list(headers) + list(optional_names), data
+
+
 def _read_all_columns(path: str, header_row_idx: int) -> tuple[list, list]:
     """Every column of *path*, header at *header_row_idx* — the raw
     (header_row, data_rows) this module's own by-name readers resolve
@@ -140,16 +183,18 @@ def _read_all_columns(path: str, header_row_idx: int) -> tuple[list, list]:
     return header_row, data
 
 
-def _read_file_by_header_names(path: str, col_names: list[str], header_row_idx: int) -> tuple[list, list]:
+def _read_file_by_header_names(path: str, col_names: list[str], header_row_idx: int,
+                               optional_names: list[str] = ()) -> tuple[list, list]:
     """Like _read_file, but locates each of *col_names* by matching it
     against the file's own header row instead of a fixed position — see
-    _resolve_header_indices / module docstring."""
+    _resolve_header_indices / module docstring. *optional_names* are
+    appended after them, blank if the file doesn't have them."""
     header_row, rows = _read_all_columns(path, header_row_idx)
     if not header_row:
         return [], []
     indices = _resolve_header_indices(header_row, col_names)
     data = [[row[i] if i < len(row) else None for i in indices] for row in rows]
-    return list(col_names), data
+    return append_optional_columns(header_row, rows, col_names, data, optional_names)
 
 
 def _read_xlsx(path: str, col_indices: list, header_row_idx: int) -> tuple[list, list]:
@@ -219,9 +264,11 @@ def read_sharekhan(path: str) -> tuple[list, list]:
     silently read a different column's numbers under the "Current"
     header. Raises ValueError if an expected header is genuinely missing
     (a malformed/unexpected export), rather than returning misaligned or
-    blank data for it.
+    blank data for it. _SHAREKHAN_OPTIONAL_HEADERS never raise: they come
+    back blank when the export doesn't carry them.
     """
-    return _read_file_by_header_names(path, _SHAREKHAN_HEADERS, _SHAREKHAN_HEADER_ROW)
+    return _read_file_by_header_names(
+        path, _SHAREKHAN_HEADERS, _SHAREKHAN_HEADER_ROW, _SHAREKHAN_OPTIONAL_HEADERS)
 
 
 def read_reliable_software(path: str) -> tuple[list, list]:

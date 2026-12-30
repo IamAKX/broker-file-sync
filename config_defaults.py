@@ -460,6 +460,9 @@ MAIN_COLUMN_NAME_DATA = [
     ("Qty",                           "Qty"),
     ("P.Quantity",                    "P.Quantity"),
     ("TurnOver",                      "TurnOver"),
+    ("Total Buy Qty",                 "Total Buy Qty"),
+    ("Total Sell Qty",                "Total Sell Qty"),
+    ("Open Interest",                 "Open Interest"),
     # ReliableSoftware columns (B,E,F,K,L)
     ("ScripName",                     "ScripName"),
     ("callstrikehighestoi",           "callstrikehighestoi"),
@@ -488,6 +491,9 @@ MAIN_COLUMN_ORDER_DATA = [
     ("Qty",),
     ("P.Quantity",),
     ("TurnOver",),
+    ("Total Buy Qty",),
+    ("Total Sell Qty",),
+    ("Open Interest",),
     # ReliableSoftware
     ("ScripName",),
     ("callstrikehighestoi",),

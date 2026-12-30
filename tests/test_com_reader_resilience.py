@@ -27,7 +27,7 @@ def _reader(monkeypatch, sheets):
         return _Wb(queue.pop(0))
     monkeypatch.setattr(r, "_get_workbook", get_workbook)
 
-    def read(sheet, cols, hdr):
+    def read(sheet, cols, hdr, optional=()):
         if sheet.fail:
             raise RuntimeError("Member not found")
         return (list(cols), [[1]]), ""

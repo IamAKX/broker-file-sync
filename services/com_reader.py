@@ -12,6 +12,8 @@ import os
 import platform
 import time
 
+from services.file_reader import append_optional_columns, norm_header as _norm_header
+
 _WIN32COM_AVAILABLE = False
 
 if platform.system() == "Windows":
@@ -27,13 +29,6 @@ if platform.system() == "Windows":
 _SNAP_SHEET = "Streaming_Stock_Watch"
 # Partial workbook name match
 _SNAP_WB    = "Snap"
-
-
-def _norm_header(h) -> str:
-    """Header-cell text normalised for matching: collapses runs of whitespace
-    (incl. NBSP/newlines that DDE-fed header cells sometimes carry) and
-    ignores case, so a cosmetically different header still resolves."""
-    return " ".join(str(h).replace("\xa0", " ").split()).lower() if h is not None else ""
 
 
 def is_available() -> bool:
@@ -153,7 +148,7 @@ class ExcelLiveReader:
     # ── Public read ───────────────────────────────────────────────────────────
 
     def read_workbook_sheet(self, workbook_path: str, col_names: list,
-                            header_row_idx: int) -> tuple[list, list[list]] | None:
+                            header_row_idx: int, optional_names: list = ()) -> tuple[list, list[list]] | None:
         """
         Read the first sheet of *workbook_path* from the cached Excel instance.
 
@@ -184,7 +179,8 @@ class ExcelLiveReader:
                     continue
                 return None
             try:
-                result, reason = _read_sheet_cells_ex(sheet, col_names, header_row_idx)
+                result, reason = _read_sheet_cells_ex(
+                    sheet, col_names, header_row_idx, optional_names)
             except Exception as exc:
                 result, reason = None, f"COM read raised {exc!r}"
                 self._invalidate()
@@ -209,8 +205,8 @@ class ExcelLiveReader:
         return None
 
 
-def _read_sheet_cells_ex(sheet, col_names: list,
-                         header_row_idx: int) -> tuple[tuple | None, str]:
+def _read_sheet_cells_ex(sheet, col_names: list, header_row_idx: int,
+                         optional_names: list = ()) -> tuple[tuple | None, str]:
     """
     Read a worksheet via COM, then locate each of *col_names* by matching
     it against the sheet's own header row (row header_row_idx) — same
@@ -225,6 +221,7 @@ def _read_sheet_cells_ex(sheet, col_names: list,
     when a header in *col_names* can't be found in the live sheet etc. —
     callers treat None as "fall back to the on-disk reader" and surface
     *reason* so that fallback is never silent. Raises on a COM error.
+    *optional_names* are appended after *col_names*, blank if absent.
     """
     used = sheet.UsedRange
     last_row = used.Row + used.Rows.Count - 1
@@ -249,7 +246,8 @@ def _read_sheet_cells_ex(sheet, col_names: list,
         [row[i] if i < len(row) else None for i in indices]
         for row in rows[header_row_idx + 1:]
     ]
-    return (list(col_names), data), ""
+    return append_optional_columns(
+        rows[header_row_idx], rows[header_row_idx + 1:], col_names, data, optional_names), ""
 
 
 def _read_sheet_cells(sheet, col_names: list,
