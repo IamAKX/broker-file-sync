@@ -77,6 +77,9 @@ jobs:
             IFS=. read -r major minor patch <<< "$latest"
             next="$major.$minor.$((patch + 1))"
           fi
+          # Never release below this — raise it to start a new major/minor line.
+          minimum="1.0.0"
+          next=$(printf '%s\n' "$next" "$minimum" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)
           echo "version=$next" >> "$GITHUB_OUTPUT"
 
   build-windows:
